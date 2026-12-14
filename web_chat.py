@@ -1,0 +1,262 @@
+import argparse
+import json
+import re
+import sqlite3
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Lock
+from urllib.error import HTTPError, URLError
+
+from conversation_store import Conversation, ConversationStore, default_data_dir
+from local_agent import run_agent
+from ollama_models import ModelCatalog, model_tag
+
+
+ASSETS = Path(__file__).resolve().parent / "web"
+FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/chat.js": ("chat.js", "text/javascript; charset=utf-8"),
+}
+IDENTIFIER = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
+CONVERSATIONS_PATH = "/api/conversations"
+CONFLICT = {"error": "对话已更新，请加载最新记录后重试。"}
+STORAGE_ERROR = {"error": "目前无法访问本机聊天记录，请稍后重试。"}
+
+
+class ChatServer(ThreadingHTTPServer):
+    def __init__(self, port: int, model: str, data_dir: Path | None = None):
+        self.model = model
+        self.catalog = ModelCatalog()
+        self.store = ConversationStore(data_dir if data_dir is not None else default_data_dir())
+        self.generation = Lock()
+        super().__init__(("127.0.0.1", port), ChatHandler)
+
+
+class ChatHandler(BaseHTTPRequestHandler):
+    def log_message(self, format: str, *args) -> None:
+        pass
+
+    def send_body(self, status: int, payload: bytes, content_type: str) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
+        self.end_headers()
+        try:
+            self.wfile.write(payload)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def send_json(self, status: int, payload: dict) -> None:
+        self.send_body(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json")
+
+    def local_request(self) -> bool:
+        port = self.server.server_port
+        hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        origin = self.headers.get("Origin")
+        return self.headers.get("Host") in hosts and (origin is None or origin in {f"http://{host}" for host in hosts})
+
+    def conversation_key(self) -> tuple[str, str | None] | None:
+        profile = self.headers.get("X-Local-Profile", "")
+        session = None if self.path == CONVERSATIONS_PATH else self.path.removeprefix(f"{CONVERSATIONS_PATH}/")
+        if not IDENTIFIER.fullmatch(profile) or (session is not None and not IDENTIFIER.fullmatch(session)):
+            self.send_json(400, {"error": "对话标识无效。"})
+            return None
+        return profile, session
+
+    def do_GET(self) -> None:
+        if not self.local_request():
+            self.send_json(403, {"error": "请从本机浏览器打开聊天页。"})
+            return
+        if self.path in FILES:
+            file, content_type = FILES[self.path]
+            self.send_body(200, (ASSETS / file).read_bytes(), content_type)
+        elif self.path == "/api/status":
+            requested = model_tag(self.server.model)
+            try:
+                installed = self.server.catalog.installed()
+            except (URLError, TimeoutError, OSError, ValueError):
+                self.send_json(200, {"model": requested, "models": [], "status": "offline", "history": True})
+                return
+            default = requested if requested in installed else next(iter(installed), requested)
+            self.send_json(200, {
+                "model": default,
+                "models": [model.describe() for model in installed.values()],
+                "status": "ready" if installed else "missing",
+                "history": True,
+            })
+        elif self.path == CONVERSATIONS_PATH or self.path.startswith(f"{CONVERSATIONS_PATH}/"):
+            key = self.conversation_key()
+            if key is None:
+                return
+            profile, session = key
+            try:
+                if session is None:
+                    self.send_json(200, {"conversations": self.server.store.list_for(profile)})
+                else:
+                    conversation = self.server.store.load(profile, session)
+                    if conversation is None:
+                        self.send_json(404, {"error": "找不到这条对话。"})
+                    else:
+                        self.send_json(200, conversation.transcript())
+            except sqlite3.Error:
+                self.send_json(503, STORAGE_ERROR)
+        else:
+            self.send_json(404, {"error": "页面不存在。"})
+
+    def do_DELETE(self) -> None:
+        if not self.local_request():
+            self.send_json(403, {"error": "请从本机浏览器打开聊天页。"})
+            return
+        if not self.path.startswith(f"{CONVERSATIONS_PATH}/"):
+            self.send_json(404, {"error": "接口不存在。"})
+            return
+        key = self.conversation_key()
+        if key is None:
+            return
+        if not self.server.generation.acquire(blocking=False):
+            self.send_json(429, {"error": "模型正在回复，请等这轮结束后再删除。"})
+            return
+        try:
+            self.server.store.delete(*key)
+        except sqlite3.Error:
+            self.send_json(503, STORAGE_ERROR)
+        else:
+            self.send_json(200, {"deleted": True})
+        finally:
+            self.server.generation.release()
+
+    def do_POST(self) -> None:
+        if not self.local_request():
+            self.send_json(403, {"error": "请从本机浏览器打开聊天页。"})
+            return
+        if self.path != "/api/chat":
+            self.send_json(404, {"error": "接口不存在。"})
+            return
+        if self.headers.get_content_type() != "application/json":
+            self.send_json(415, {"error": "请求需要 JSON 格式。"})
+            return
+
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 80_000:
+                raise ValueError
+            body = json.loads(self.rfile.read(length))
+            session = body["session"]
+            question = body["message"].strip()
+            revision = body["revision"]
+            think = body["think"]
+            name = model_tag(body.get("model", self.server.model))
+            profile = self.headers.get("X-Local-Profile", session)
+            if not IDENTIFIER.fullmatch(session) or not IDENTIFIER.fullmatch(profile):
+                raise ValueError
+            if not 0 < len(question) <= 12_000:
+                raise ValueError
+            if type(think) is not bool or type(revision) is not int or revision < 0:
+                raise ValueError
+        except (AttributeError, KeyError, TypeError, ValueError):
+            self.send_json(400, {"error": "请输入 1 到 12000 字符的消息。"})
+            return
+
+        if not self.server.generation.acquire(blocking=False):
+            self.send_json(429, {"error": "本地模型正在回答另一条消息，请稍后重试。"})
+            return
+        try:
+            status, reply = self.answer(profile, session, question, revision, think, name)
+        except sqlite3.Error:
+            status, reply = 503, STORAGE_ERROR
+        finally:
+            self.server.generation.release()
+        self.send_json(status, reply)
+
+    def answer(
+        self, profile: str, session: str, question: str, revision: int, think: bool, name: str,
+    ) -> tuple[int, dict]:
+        store = self.server.store
+        conversation = store.load(profile, session) or Conversation()
+        last_input = [question, think, name]
+        if conversation.revision != revision:
+            if conversation.revision == revision + 1 and conversation.last_input == last_input:
+                return 200, conversation.last_reply
+            return 409, CONFLICT
+
+        try:
+            model = self.server.catalog.installed().get(name)
+            if model is None:
+                return 400, {"error": "所选模型不在本地聊天模型列表中，请重新选择。"}
+            history = conversation.history
+            if name != conversation.model:
+                history = [
+                    {"role": message["role"], "content": message["content"]}
+                    for message in history
+                    if message["role"] in {"user", "assistant"} and not message.get("tool_calls")
+                ]
+            start = len(history)
+            answer = run_agent(
+                question,
+                model=name,
+                think=model.think_on if think and model.think_on is not None else model.think_off,
+                history=history,
+                tools_enabled=model.tools,
+                tool_think=model.think_off,
+            )
+        except HTTPError as error:
+            if error.code == 404:
+                return 502, {"error": f"Ollama 中找不到模型 {name}。"}
+            return 502, {"error": f"Ollama 返回 HTTP {error.code}，请重试。"}
+        except (URLError, TimeoutError):
+            return 502, {"error": "连接 Ollama 失败或等待超时，请确认 Ollama 已打开后重试。"}
+        except (OSError, ValueError) as error:
+            return 502, {"error": str(error)}
+
+        tools = {
+            message["tool_name"]: message["content"]
+            for message in history[start:]
+            if message["role"] == "tool"
+        }
+        if list(tools) == ["match_job"]:
+            report = json.loads(tools["match_job"])
+            if "matched" in report:
+                matched = "、".join(report["matched"]) or "无"
+                missing = "、".join(report["missing"]) or "无"
+                answer = f"**已匹配的技能**\n{matched}\n\n**经历中尚未提供证据的技能**\n{missing}"
+                history[-1] = {"role": "assistant", "content": answer}
+        conversation.history = [
+            {key: value for key, value in message.items() if key != "thinking"} for message in history
+        ]
+        conversation.model = name
+        conversation.revision += 1
+        conversation.last_input = last_input
+        conversation.last_reply = {
+            "answer": answer, "tools": list(tools), "revision": conversation.revision, "model": name,
+        }
+        if revision == 0:
+            conversation.title = " ".join(question.split())[:36]
+        conversation.entries.extend((
+            {"role": "user", "content": question},
+            {"role": "assistant", "content": answer, "tools": list(tools), "model": name},
+        ))
+        if not store.save(profile, session, revision, conversation):
+            return 409, CONFLICT
+        return 200, conversation.last_reply
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="启动本地助手的网页聊天界面。")
+    parser.add_argument("--port", type=int, default=8765, help="本地网页端口。")
+    parser.add_argument("--model", default="my-local-assistant", help="本机 Ollama 模型名称。")
+    parser.add_argument("--data-dir", type=Path, help="保存本机聊天记录的目录。")
+    args = parser.parse_args()
+    with ChatServer(args.port, args.model, args.data_dir) as server:
+        print(f"本地助手已启动 http://127.0.0.1:{server.server_port}/", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            print("\n已关闭网页服务。")
+
+
+if __name__ == "__main__":
+    main()

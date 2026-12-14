@@ -1,0 +1,144 @@
+# 本地 LLM、工作流与 Agent 实战
+
+这个项目以本地求职助手为例，把 Qwen 模型调用、结构化技能提取、岗位对照工作流、工具调用和个人知识库放在同一个项目里。Python 脚本使用标准库，连接本机 Ollama。
+
+## 在浏览器里聊天
+
+准备 Python 3.10 或更新版本和 Ollama。启动 Ollama，从下载后的项目目录运行下面两条命令。
+
+```text
+ollama pull qwen3.5:4b
+python -X utf8 web_chat.py --port 8767 --model qwen3.5:4b
+```
+
+打开 [本地聊天页](http://127.0.0.1:8767/)。系统只有 `python3` 命令时，替换上面的 `python`。使用右上角的菜单可以选择 Ollama 里已安装的本地聊天模型。创建了 `my-local-assistant` 后，可以将它选为默认模型。端口被占用时，指定其他端口并按终端输出的地址访问。
+
+用 `ollama pull 模型名` 安装其他本地模型后，列表会自动更新。切换模型后，新消息会由新模型回答，并继续使用对话里的用户消息和正式回复。每条回复会显示实际使用的模型。普通聊天在所有列出的模型中可用，工具和思考模式取决于模型支持的能力。
+
+想试 DeepSeek、GLM、Kimi、GPT 或通义千问，见 [模型接入指南](docs/model-setup.md)。指南包含本地模型安装、云端 API 单轮测试，以及继续接入 Agent 工具循环时的字段说明。
+
+页面可以连续追问、切换思考模式、新建和切换对话。模型查资料或对照岗位后，回复下方会显示实际调用的工具。单独进行岗位对照时，页面直接展示工作流返回的已匹配技能和证据缺口。网页服务只监听本机地址。按 Ctrl+C 停止从终端启动的服务。
+
+### 聊天记录
+
+完成的对话保存在本机 SQLite 数据库里。使用同一个浏览器配置和相同的网页地址，刷新页面或重启服务后可以继续聊天。侧栏支持导出 Markdown 和删除本机对话。清除网站数据或更换网页地址会改变浏览器用于找回历史的标识。
+
+Windows 的默认数据目录是 `%LOCALAPPDATA%\LocalOllamaAssistant`。macOS 使用 `~/Library/Application Support/LocalOllamaAssistant`，Linux 使用 XDG 数据目录，默认为 `~/.local/share/LocalOllamaAssistant`。需要把记录保存到指定位置时，通过 `--data-dir 路径` 启动。
+
+想理解前后端如何连接，先看 [web/index.html](web/index.html) 的表单和 [web/chat.js](web/chat.js) 的 `sendMessage()`。浏览器向 `/api/chat` 发送消息，[web_chat.py](web_chat.py) 接收请求并调用现有的 `run_agent()`。
+
+## 直接运行完整 Agent
+
+打开 Ollama，在项目目录运行下面的命令。
+
+```powershell
+python -X utf8 local_agent.py --trace
+```
+
+在 `你 >` 后输入问题。回复结束会继续等待输入，同一会话可以接着前文追问，也可以写作、闲聊或调用工具。输入 `/clear` 清空上下文，输入 `/bye` 退出。历史保存在当前进程的内存里，模型能参考的长度受上下文窗口限制。`--trace` 会显示实际调用的工具名称。
+
+默认使用快速模式。需要更多推理时间时，启动命令加上 `--think`。脚本会显示正式回答，思考输出由 Ollama 单独返回。把问题作为命令参数传入，可以只提问一次并在得到回答后退出。
+
+```powershell
+python -X utf8 local_agent.py --model my-local-assistant --think
+python -X utf8 local_agent.py '用一句话解释什么是 AI Agent。'
+```
+
+| 输入 | 观察项 |
+| --- | --- |
+| 用一句话解释什么是 AI Agent。 | 模型直接回答。 |
+| 查本地资料，极光任务看板用了哪个页面组件库？请标注来源。 | 调用 `search_notes`，从 `极光任务看板.md` 找到 Naive UI。 |
+| 请对照技能。岗位要求 Python 和 Docker。项目经历是我用 Python 写了接口，还没实际使用 Docker。 | 调用 `match_job`，将 Python 列为已匹配项，将 Docker 列为待补充项。 |
+| 请查本地资料，NeptuneLedgerXYZ 的数据加密策略是什么？ | 调用 `search_notes`，说明本地资料未提供相关信息。 |
+
+## 按顺序读懂每一层
+
+### 1. 跑起本地模型
+
+```powershell
+ollama run qwen3.5:4b
+```
+
+在 `>>>` 后输入问题，收到回复后可用 `/bye` 退出。Ollama 负责启动模型并提供接口，`qwen3.5:4b` 负责生成结果。
+
+### 2. 用 Python 发一次请求
+
+```powershell
+python -X utf8 chat_ollama.py
+```
+
+打开 [chat_ollama.py](chat_ollama.py)，从 `ask_ollama()` 顺着看 `send_chat()`。程序向 `http://127.0.0.1:11434/api/chat` 发送 `model` 和 `messages`，并读取返回的 `message.content`。这是后续三个脚本复用的入口。
+
+### 3. 让模型返回固定字段
+
+```powershell
+python -X utf8 extract_skills.py
+```
+
+按回车使用默认例子。查看 [extract_skills.py](extract_skills.py) 的 `SKILLS_SCHEMA`，它指定 `skills` 为字符串列表。模型返回 JSON 后，`json.loads()` 将它解析成 Python 数据。试试输入「今天天气不错」，预期得到空列表。
+
+### 4. 把两个模型调用连成工作流
+
+```powershell
+python -X utf8 match_job.py
+```
+
+连续按两次回车使用示例。查看 [match_job.py](match_job.py)。`match_job()` 用同一个提取函数处理岗位要求和项目经历，再调用 `compare_skills()`。程序按完整名称匹配，忽略字母大小写，保留版本号差异。岗位示例只取明确要求的技能，`missing` 表示经历缺少相应证据。
+
+练习时保留默认岗位，把经历改成「我用 Vue 3 和 TypeScript 开发前端，并用 Docker 部署」。预期 `missing` 里是 Pinia。
+
+### 5. 让 Agent 自己选工具
+
+在 [local_agent.py](local_agent.py) 对照 `TOOL_SCHEMAS` 和 `run_agent()`。工具说明随 `messages` 发送给模型。收到 `tool_calls` 后，Python 执行登记的函数，把结果作为 `tool` 消息发回给模型，模型再写答复。单次提问最多执行四次工具调用。
+
+分别试一次普通问题、岗位对照和知识库问题。终端中的工具名称来自实际执行记录，可以用它判断模型选择了哪一步。
+
+### 6. 接入自己的资料
+
+把一份 UTF-8 编码的 `.md` 或 `.txt` 放进 [knowledge](knowledge) 目录。里面的两个项目文件是虚构练习样例。可以先写一个带独特项目名的小段落，例如项目名称、用到的组件库和部署方式，再提问「查本地资料，某项目如何部署？请标注来源」。
+
+[knowledge_search.py](knowledge_search.py) 按段落切分资料，用文件名和正文里的中英文关键词评分，取最多三个相关片段。Agent 把片段放入上下文后回答，这个过程就是 RAG。当前的关键词检索适合小型笔记集合，提问时用上原文里的项目名或技术名更容易命中。
+
+### 7. 创建自己的模型名称和默认角色
+
+[Modelfile](Modelfile) 记录了基础模型、默认角色和运行参数。先用 `ollama list` 查看本机已有模型。需要从文件创建个人模型时运行下面的命令。
+
+```powershell
+ollama create my-local-assistant -f Modelfile
+ollama run my-local-assistant
+```
+
+模型名由 `ollama create` 的参数指定。这个本地模型沿用 Qwen3.5 的权重，并加载你配置的默认角色和参数。编辑 `SYSTEM` 后，重新运行创建命令即可应用修改。
+
+下面的命令会用个人模型运行 Agent。
+
+```powershell
+python -X utf8 local_agent.py --trace --model my-local-assistant
+```
+
+Agent 执行时由 `local_agent.py` 的 `SYSTEM_PROMPT` 提供工具使用规则。想调整普通聊天角色就编辑 `Modelfile`，想调整 Agent 什么时候查资料就编辑 `SYSTEM_PROMPT`。
+
+## 遇到报错时
+
+- 提示无法连接 `127.0.0.1:11434` 时，先从开始菜单打开 Ollama，再重试。
+- 提示模型不存在时，执行 `ollama list` 核对名字。基础模型的名称是 `qwen3.5:4b`，个人模型的名称是 `my-local-assistant`。
+- 知识库未命中时，检查文件位于 `knowledge` 目录下，格式为 UTF-8 `.md` 或 `.txt`，并换成资料里的项目名或具体关键词提问。
+
+## 分享和验证
+
+源码、`Modelfile`、本教程和两份虚构知识库样例可用于分享。`.gitignore` 会忽略后来放入 `knowledge/` 的其他文件、SQLite 数据库、模型权重和常见本机配置。提交前用 `git status` 核对实际暂存的文件。
+
+运行本机回归测试。测试使用临时数据库和模拟模型接口，在没有 Ollama 时也能运行。
+
+```text
+python -X utf8 -m unittest discover -s tests -v
+```
+
+当前网页服务用于本机学习。公开部署需要生产用的 HTTP 服务、HTTPS、访问控制和请求限流。
+
+## 参考文档
+
+- [Ollama Chat API](https://docs.ollama.com/api/chat)
+- [Ollama 结构化输出](https://docs.ollama.com/capabilities/structured-outputs)
+- [Ollama 工具调用](https://docs.ollama.com/capabilities/tool-calling)
+- [Ollama Modelfile](https://docs.ollama.com/modelfile)

@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.env.*
+!.env.example
+*.sqlite3
+*.sqlite3-*
+*.log
+*.gguf
+
+# Personal notes stay local. The two teaching examples are tracked.
+knowledge/*
+!knowledge/极光任务看板.md
+!knowledge/星桥接口服务.md

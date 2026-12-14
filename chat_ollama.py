@@ -1,0 +1,66 @@
+import json
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+
+DEFAULT_MODEL = "qwen3.5:4b"
+OLLAMA_URL = "http://127.0.0.1:11434"
+
+
+def request_ollama(path: str, payload: dict | None = None, *, timeout: float = 120) -> dict:
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    request = Request(f"{OLLAMA_URL}{path}", data=data, headers={"Content-Type": "application/json"})
+    with urlopen(request, timeout=timeout) as response:
+        return json.load(response)
+
+
+def send_chat(
+    messages: list[dict],
+    *,
+    model: str = DEFAULT_MODEL,
+    output_schema: dict | None = None,
+    temperature: float | None = None,
+    tools: list[dict] | None = None,
+    think: bool | str | None = False,
+) -> dict:
+    payload = {
+        "model": model,
+        "messages": messages,
+        "stream": False,
+    }
+    if think is not None:
+        payload["think"] = think
+    if output_schema is not None:
+        payload["format"] = output_schema
+    if temperature is not None:
+        payload["options"] = {"temperature": temperature}
+    if tools is not None:
+        payload["tools"] = tools
+
+    return request_ollama("/api/chat", payload)["message"]
+
+
+def ask_ollama(
+    prompt: str, *, model: str = DEFAULT_MODEL, output_schema: dict | None = None,
+    temperature: float | None = None, think: bool | str | None = False,
+) -> str:
+    message = send_chat(
+        [{"role": "user", "content": prompt}],
+        model=model,
+        output_schema=output_schema,
+        temperature=temperature,
+        think=think,
+    )
+    return message["content"]
+
+
+if __name__ == "__main__":
+    question = input("输入问题（直接回车使用上次的测试问题）：").strip()
+    question = question or "用一句话解释什么是 AI Agent。"
+    try:
+        print(ask_ollama(question))
+    except HTTPError as error:
+        detail = error.read().decode("utf-8", errors="replace")
+        raise SystemExit(f"Ollama 返回 HTTP {error.code}：{detail}") from None
+    except (URLError, TimeoutError) as error:
+        raise SystemExit(f"连接 Ollama 失败。请确认 Ollama 已打开。详情：{error}") from None
