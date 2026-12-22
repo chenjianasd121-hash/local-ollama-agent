@@ -8,14 +8,16 @@ from pathlib import Path
 from threading import Lock
 from urllib.error import HTTPError, URLError
 
+from agent_tools import ToolRun, ToolStore
 from conversation_store import Conversation, ConversationStore, default_data_dir
-from local_agent import run_agent
+from local_agent import execute_tool, run_agent
 from ollama_models import ModelCatalog, model_tag
 from personal_api import asks_to_remember, maybe_propose, served as serve_personal
-from personal_store import PersonalStore
+from personal_store import PersonalError, PersonalStore
 from rag_api import scope_from, served as serve_rag
 from rag_service import DEFAULT_EMBED_MODEL, RagService
 from rag_store import RagError
+from tool_api import served as serve_tools
 
 
 ASSETS = Path(__file__).resolve().parent / "web"
@@ -27,6 +29,8 @@ FILES = {
     "/rag.css": ("rag.css", "text/css; charset=utf-8"),
     "/personal.js": ("personal.js", "text/javascript; charset=utf-8"),
     "/personal.css": ("personal.css", "text/css; charset=utf-8"),
+    "/tools.js": ("tools.js", "text/javascript; charset=utf-8"),
+    "/tools.css": ("tools.css", "text/css; charset=utf-8"),
 }
 IDENTIFIER = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 CONVERSATIONS_PATH = "/api/conversations"
@@ -43,6 +47,7 @@ class ChatServer(ThreadingHTTPServer):
         self.generation = Lock()
         self.rag = None
         self.personal = None
+        self.tools = None
         super().__init__(("127.0.0.1", port), ChatHandler)
         try:
             self.rag = RagService(directory, embedding_model, model_lock=self.generation)
@@ -52,6 +57,11 @@ class ChatServer(ThreadingHTTPServer):
             self.personal = PersonalStore(directory)
         except (OSError, sqlite3.Error, ValueError):
             logging.warning("本机记忆和任务初始化失败，原有功能仍可使用。", exc_info=True)
+        if self.personal:
+            try:
+                self.tools = ToolStore(self.personal)
+            except (OSError, sqlite3.Error, ValueError):
+                logging.warning("本机工具设置和审批初始化失败。", exc_info=True)
 
     def server_close(self):
         if self.rag:
@@ -97,7 +107,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         if not self.local_request():
             self.send_json(403, {"error": "请从本机浏览器打开聊天页。"})
             return
-        if serve_personal(self, "GET") or serve_rag(self, "GET"):
+        if serve_tools(self, "GET") or serve_personal(self, "GET") or serve_rag(self, "GET"):
             return
         if self.path in FILES:
             file, content_type = FILES[self.path]
@@ -162,7 +172,7 @@ class ChatHandler(BaseHTTPRequestHandler):
     def workspace_write(self, method: str) -> None:
         if not self.local_request():
             self.send_json(403, {"error": "请从本机浏览器打开聊天页。"})
-        elif not (serve_personal(self, method) or serve_rag(self, method)):
+        elif not (serve_tools(self, method) or serve_personal(self, method) or serve_rag(self, method)):
             self.send_json(404, {"error": "接口不存在。"})
 
     def do_PATCH(self) -> None:
@@ -175,7 +185,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         if not self.local_request():
             self.send_json(403, {"error": "请从本机浏览器打开聊天页。"})
             return
-        if serve_personal(self, "POST") or serve_rag(self, "POST"):
+        if serve_tools(self, "POST") or serve_personal(self, "POST") or serve_rag(self, "POST"):
             return
         if self.path != "/api/chat":
             self.send_json(404, {"error": "接口不存在。"})
@@ -215,7 +225,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             self.send_json(429, {"error": "本地模型正在回答另一条消息，请稍后重试。"})
             return
         try:
-            status, reply = self.answer(profile, session, question, revision, think, name, rag_scope=rag_scope)
+            status, reply = self.answer(profile, session, question, revision, think, name, rag_scope=rag_scope,
+                                        has_profile=bool(self.headers.get("X-Local-Profile")))
         except sqlite3.Error:
             status, reply = 503, STORAGE_ERROR
         finally:
@@ -224,6 +235,7 @@ class ChatHandler(BaseHTTPRequestHandler):
 
     def answer(
         self, profile: str, session: str, question: str, revision: int, think: bool, name: str, *, rag_scope=None,
+        has_profile=False,
     ) -> tuple[int, dict]:
         store = self.server.store
         conversation = store.load(profile, session) or Conversation()
@@ -248,6 +260,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 ]
             thinking = model.think_on if think and model.think_on is not None else model.think_off
             rag_result = None
+            tool_run = None
             selected, dependencies = [], {}
             memory_capture = rag_scope is None and asks_to_remember(question)
             if rag_scope is not None:
@@ -263,6 +276,11 @@ class ChatHandler(BaseHTTPRequestHandler):
                 start = len(history)
                 options = {"model": name, "think": thinking, "history": history,
                            "tools_enabled": model.tools, "tool_think": model.think_off}
+                if self.server.tools and model.tools and has_profile:
+                    tool_run = ToolRun(self.server.tools, profile, question, execute_tool)
+                    options["tool_run"] = tool_run
+                elif has_profile and self.server.tools is None:
+                    options["tools_enabled"] = False
                 if selected:
                     options["memory"] = [{key: item[key] for key in ("title", "category", "content")} for item in selected]
                 if memory_capture:
@@ -287,6 +305,14 @@ class ChatHandler(BaseHTTPRequestHandler):
             for message in new_turn
             if message["role"] == "tool"
         }
+        approval_id = None
+        if tool_run and tool_run.task is not None:
+            values, tool_revision = tool_run.task
+            try:
+                approval_id = self.server.tools.propose(profile, session, question, values, tool_run.trace, tool_revision)
+            except PersonalError as error:
+                return error.status, {"code": error.code, "error": str(error)}
+            tools["create_task"] = ""
         if list(tools) == ["match_job"]:
             report = json.loads(tools["match_job"])
             if "matched" in report:
@@ -309,6 +335,10 @@ class ChatHandler(BaseHTTPRequestHandler):
             "answer": answer, "tools": list(tools), "revision": conversation.revision, "model": name,
         }
         extra = {"rag": rag_result} if rag_result is not None else {}
+        if tool_run and tool_run.trace:
+            extra["tool_trace"] = tool_run.trace
+        if approval_id:
+            extra["approval_id"] = approval_id
         if selected:
             extra["memory_used"] = [{key: item[key] for key in ("id", "title", "version")} for item in selected]
         conversation.last_reply.update(extra)

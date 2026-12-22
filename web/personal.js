@@ -41,6 +41,7 @@
         taskDetail: null, notice: '', problem: '' });
     }
     if (page === 'tasks' && requestedTask) {
+      Object.assign(state, { query: '', filter: '', priority: '' });
       state.selected = requestedTask;
       requestedTask = '';
     }
@@ -457,5 +458,11 @@
       refreshFiltered();
     }
   });
-  window.personalUI = { open, candidateFromChat };
+  function openTask(id) {
+    if (!id) return;
+    requestedTask = id;
+    window.workspaceNavigation.select('tasks');
+  }
+
+  window.personalUI = { open, candidateFromChat, openTask };
 })();

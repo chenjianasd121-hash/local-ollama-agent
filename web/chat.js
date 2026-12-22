@@ -276,6 +276,13 @@ function messageNode(entry, index) {
     for (const tool of entry.tools ?? []) {
       if (Object.hasOwn(labels, tool)) actions.append(element('span', 'tool-chip', labels[tool]));
     }
+    if (entry.tool_trace?.length && window.toolsUI) article.append(window.toolsUI.renderTrace(entry.tool_trace));
+    if (entry.approval_id && window.toolsUI) {
+      const review = element('button', 'copy-button tool-review-link', '查看创建任务审批');
+      review.type = 'button';
+      review.addEventListener('click', () => window.toolsUI.showApproval(entry.approval_id));
+      actions.append(review);
+    }
     if (navigator.clipboard?.writeText) {
       const copy = element('button', 'copy-button', '复制回复');
       copy.type = 'button';
@@ -437,11 +444,13 @@ async function sendMessage(event) {
     conversation.entries.push(
       { role: 'user', content: question },
       { role: 'assistant', content: result.answer, tools: result.tools, model: result.model ?? model.name, rag: result.rag,
-        memory_used: result.memory_used, memory_candidate: result.memory_candidate },
+        memory_used: result.memory_used, memory_candidate: result.memory_candidate, approval_id: result.approval_id,
+        tool_trace: result.tool_trace },
     );
     conversation.revision = result.revision;
     if (conversation.revision === 1) conversation.title = question.replace(/\s+/g, ' ').slice(0, 36);
     announcement.textContent = '本地助手已回复。';
+    if (result.approval_id) window.toolsUI?.updateCount();
     if (result.rag && conversation === active) window.knowledgeUI?.showSources(result.rag, null, false);
   } catch (failure) {
     if (!conversation.draft) conversation.draft = question;

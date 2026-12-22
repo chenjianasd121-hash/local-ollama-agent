@@ -22,6 +22,7 @@ def send_chat(
     temperature: float | None = None,
     tools: list[dict] | None = None,
     think: bool | str | None = False,
+    timeout: float = 120,
 ) -> dict:
     payload = {
         "model": model,
@@ -37,7 +38,7 @@ def send_chat(
     if tools is not None:
         payload["tools"] = tools
 
-    return request_ollama("/api/chat", payload)["message"]
+    return request_ollama("/api/chat", payload, timeout=timeout)["message"]
 
 
 def ask_ollama(

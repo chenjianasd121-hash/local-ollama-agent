@@ -60,3 +60,17 @@
 普通聊天可选返回 `memory_used`，它列出供模型参考的记忆 ID、名称及版本。以「请记住：」开头的普通聊天请求在成功保存回复后可产生 `memory_candidate` 状态，包含待确认、重复或被敏感规则拦截。`rag` 请求不注入长期记忆。
 
 过期条目由本机日期计算。任务 `due` 使用本机时间 `YYYY-MM-DDTHH:MM`。常见错误包括越权或不存在 404、版本冲突和非法任务流转 409、疑似敏感记忆 422。
+
+## 第三阶段 · 工具配置与审批
+
+以下接口要求本机同源和当前工作区的 `X-Local-Profile`。写请求使用 JSON。参数和执行状态以服务端返回的数据为准。
+
+| 请求 | 载荷和返回 |
+| --- | --- |
+| `GET /api/tools` | `tools` 包含工具名称、来源、权限、访问范围、参数、配置与启用状态、修订号。 |
+| `PATCH /api/tools/{name}` | 例如 `{"enabled":false,"revision":0}`。返回更新后的 `tool`。天气服务须先确认联网范围。 |
+| `POST /api/tools/weather/configure` | `{"confirmed":true,"revision":0}`。登记固定天气服务并返回 `tool`，启用需再提交开关。 |
+| `GET /api/tools/approvals` | 返回当前工作区最近 300 条记录，优先列出待处理项。记录含 `status`、`target`、`parameters`、`trace`、`expires` 及写入后的 `task_id`。时间为 Unix 秒。 |
+| `POST /api/tools/approvals/{id}/decision` | `{"decision":"approve"}` 或 `{"decision":"reject"}`。返回 `approval`。重复发送已成功的同一决策会返回原回执。 |
+
+普通 `POST /api/chat` 以及会话里的助手历史条目可返回 `tool_trace`，记录工具名、用户可读摘要和 `returned`、`failed` 或 `pending` 状态。产生审批时追加 `approval_id`。审批参数包括 `title`、`description`、`priority`、`due` 和 `steps`。审批请求体只接受决策，任务数据来自已保存的审批。过期、拒绝、工具版本变动或来源对话被移除会阻止写入。

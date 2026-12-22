@@ -295,16 +295,19 @@ class PersonalStore:
 
     def add_task(self, profile, values):
         with self.write() as db:
-            if db.execute("SELECT count(*) FROM tasks WHERE profile=?", (profile,)).fetchone()[0] >= MAX_TASKS:
-                raise PersonalError("task_limit", "当前任务数量已达上限。", 409)
-            steps = [{"id": str(uuid4()), "title": title, "done": False} for title in values["steps"]]
-            ident = str(uuid4())
-            now = time()
-            db.execute("INSERT INTO tasks VALUES (?,?,?,?,?,?,?,'',?,?,?,?)",
-                       (ident, profile, values["title"], values["description"], values["priority"], values["due"],
-                        "pending", 1, json.dumps(steps, ensure_ascii=False), now, now))
-            self.log_event(db, ident, "created", "创建任务。")
-            return self.task_info(db, self.owned(db, "tasks", profile, ident), full=True)
+            return self.add_task_in_transaction(db, profile, values)
+
+    def add_task_in_transaction(self, db, profile, values, *, event_detail="创建任务。"):
+        if db.execute("SELECT count(*) FROM tasks WHERE profile=?", (profile,)).fetchone()[0] >= MAX_TASKS:
+            raise PersonalError("task_limit", "当前任务数量已达上限。", 409)
+        steps = [{"id": str(uuid4()), "title": title, "done": False} for title in values["steps"]]
+        ident = str(uuid4())
+        now = time()
+        db.execute("INSERT INTO tasks VALUES (?,?,?,?,?,?,?,'',?,?,?,?)",
+                   (ident, profile, values["title"], values["description"], values["priority"], values["due"],
+                    "pending", 1, json.dumps(steps, ensure_ascii=False), now, now))
+        self.log_event(db, ident, "created", event_detail)
+        return self.task_info(db, self.owned(db, "tasks", profile, ident), full=True)
 
     def edit_task(self, profile, ident, version, values):
         with self.write() as db:

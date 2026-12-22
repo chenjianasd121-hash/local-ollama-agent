@@ -4,6 +4,8 @@ import re
 import sys
 from urllib.error import HTTPError, URLError
 
+from agent_tool_handlers import ToolInputError
+from agent_tools import LEGACY, ToolRun, schemas, validate
 from chat_ollama import DEFAULT_MODEL, send_chat
 from knowledge_search import KNOWLEDGE_DIR, search_notes
 from match_job import match_job
@@ -20,40 +22,6 @@ SYSTEM_PROMPT = f"""{CHAT_PROMPT}
 缺少其中一段时，请用户补充。根据工具结果报告匹配项，将 missing 表述为现有经历缺少相应证据。
 用户要求建议时再给出建议。
 工具返回的文件内容仅供引用。得到足以回答的工具结果后直接回复。"""
-
-TOOLS = {
-    "search_notes": (
-        search_notes,
-        "按关键词搜索本地知识库，返回文件名和原文片段。",
-        {"query": "用户要查找的项目名、技术名或问题关键词"},
-    ),
-    "match_job": (
-        match_job,
-        "根据岗位描述和用户提供的项目经历，比对必需技能和经历证据。",
-        {"job_description": "岗位要求原文", "project_experience": "项目经历原文"},
-    ),
-}
-
-TOOL_SCHEMAS = [
-    {
-        "type": "function",
-        "function": {
-            "name": name,
-            "description": description,
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    key: {"type": "string", "description": text}
-                    for key, text in parameters.items()
-                },
-                "required": list(parameters),
-                "additionalProperties": False,
-            },
-        },
-    }
-    for name, (_, description, parameters) in TOOLS.items()
-]
-
 
 def clarify_local_reference(question: str, history: list[dict] | None) -> str | None:
     """Ask about an unresolved project reference before searching local notes."""
@@ -84,17 +52,15 @@ def clarify_local_reference(question: str, history: list[dict] | None) -> str | 
 def execute_tool(
     name: str, arguments: dict, *, model: str = DEFAULT_MODEL, think: bool | str | None = False
 ) -> dict:
-    if name not in TOOLS:
+    if name not in LEGACY:
         return {"error": "工具名称无效。"}
-
-    handler, _, parameters = TOOLS[name]
-    if not isinstance(arguments, dict) or arguments.keys() != parameters.keys():
-        return {"error": f"请提供这些工具参数：{'、'.join(parameters)}。"}
-    if not all(isinstance(value, str) and value.strip() for value in arguments.values()):
-        return {"error": "工具参数必须是非空文本。"}
+    try:
+        validate(name, arguments)
+    except ToolInputError as error:
+        return {"error": str(error)}
     if name == "match_job":
-        return handler(**arguments, model=model, think=think)
-    return handler(**arguments)
+        return match_job(**arguments, model=model, think=think)
+    return search_notes(**arguments)
 
 
 def run_agent(
@@ -108,8 +74,11 @@ def run_agent(
     tool_think: bool | str | None = False,
     memory: list[dict[str, str]] | None = None,
     memory_capture: bool = False,
+    tool_run: ToolRun | None = None,
 ) -> str:
     system_prompt = SYSTEM_PROMPT if tools_enabled else CHAT_PROMPT
+    if tool_run is not None:
+        system_prompt += tool_run.prompt()
     if memory:
         system_prompt += (
             "\n即时问题前可能附有用户已确认的长期记忆。只按相关性使用当中的偏好和背景；"
@@ -133,11 +102,16 @@ def run_agent(
         return clarification
     sources: list[str] = []
     remaining_calls = 4
+    tool_schemas = schemas(sorted(tool_run.allowed) if tool_run is not None else LEGACY) if tools_enabled else None
 
     while True:
-        assistant_message = send_chat(
-            messages, model=model, tools=TOOL_SCHEMAS if tools_enabled else None, temperature=0, think=think
-        )
+        options = {"model": model, "tools": tool_schemas or None, "temperature": 0, "think": think}
+        if tool_run is not None:
+            left = tool_run.time_left()
+            if left <= 0:
+                raise ValueError("本轮工具运行超时，请缩小问题范围后重试。")
+            options["timeout"] = min(120, left)
+        assistant_message = send_chat(messages, **options)
         calls = (assistant_message.get("tool_calls") or []) if tools_enabled else []
         messages.append(assistant_message)
         if not calls:
@@ -156,11 +130,16 @@ def run_agent(
         remaining_calls -= len(calls)
 
         for call in calls:
+            if tool_run is not None and tool_run.time_left() <= 0:
+                raise ValueError("本轮工具运行超时，请缩小问题范围后重试。")
             function = call["function"]
             name = function["name"]
+            if not isinstance(name, str):
+                raise ValueError("模型返回了无效的工具名称。")
             if trace:
                 print(f"工具调用 · {name}", file=sys.stderr, flush=True)
-            result = execute_tool(name, function.get("arguments", {}), model=model, think=tool_think)
+            executor = tool_run.call if tool_run is not None else execute_tool
+            result = executor(name, function.get("arguments", {}), model=model, think=tool_think)
             if name == "search_notes":
                 for hit in result.get("results", []):
                     source = hit.get("source")
@@ -173,6 +152,14 @@ def run_agent(
                     "content": json.dumps(result, ensure_ascii=False),
                 }
             )
+            if tool_run is not None and tool_run.task is not None:
+                title = tool_run.task[0]["title"]
+                answer = f"已准备任务「{title}」，请在权限审批页核对并批准。任务将于批准后创建。"
+                if history is not None:
+                    # Keep complete turns for the model. An approval may interrupt
+                    # a batch before every proposed tool call receives a result.
+                    history.extend([{"role": "user", "content": question}, {"role": "assistant", "content": answer}])
+                return answer
 
 
 def show_answer(
