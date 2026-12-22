@@ -1,10 +1,10 @@
 # 个人智能助手与专属大模型平台架构
 
-核查日期为 2026-12-22（本机时间）。本文件记录已核查的基线和待批准的架构。实施计划见 [ROADMAP.md](ROADMAP.md)。
+核查日期为 2026-12-22（本机时间）。本文件记录项目基线和分阶段实施的架构。最新交付状态见 [PROGRESS.md](PROGRESS.md)。
 
 ## 1. 现有项目
 
-工作目录为 `C:/Users/en/Documents/Codex/2026-12-21/c-users-en-codex-visualizations-2026/local-ollama-agent`。原桌面目录当前不存在。写入本规划前，工作区干净，本地 `main`、`origin/main` 与 GitHub `main` 均指向 `c9bddd647df5c61d9aaa2e3e25f6d62b62e52f47`。[基线提交](https://github.com/chenjianasd121-hash/local-ollama-agent/commit/c9bddd647df5c61d9aaa2e3e25f6d62b62e52f47)
+分阶段升级从完成聊天界面改版后的提交开始。文档中的运行命令均以仓库根目录为起点。[基线提交](https://github.com/chenjianasd121-hash/local-ollama-agent/commit/c9bddd647df5c61d9aaa2e3e25f6d62b62e52f47)
 
 | 部分 | 现有实现 |
 | --- | --- |
