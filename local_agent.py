@@ -1,10 +1,11 @@
 import argparse
 import json
+import re
 import sys
 from urllib.error import HTTPError, URLError
 
 from chat_ollama import DEFAULT_MODEL, send_chat
-from knowledge_search import search_notes
+from knowledge_search import KNOWLEDGE_DIR, search_notes
 from match_job import match_job
 
 
@@ -13,6 +14,7 @@ CHAT_PROMPT = """你是本地中文助手，可以自由聊天、写作和解释
 SYSTEM_PROMPT = f"""{CHAT_PROMPT}
 用户询问本地资料、示例项目或笔记中的事实时，调用 search_notes，
 用最有辨识度的项目名、技术名或问题关键词查询。根据相关记录回答并标出原始文件名。
+即使用户要求简短，也在资料事实后注明文件名。若“这个项目”等指代有多个可能对象，先询问具体指哪个。
 如果没有记录支持问题的答案，明确说明本地资料没有提供所需信息。
 用户给出岗位要求和项目经历，请求比对时，调用 match_job，把这两段原文分别传给工具。
 缺少其中一段时，请用户补充。根据工具结果报告匹配项，将 missing 表述为现有经历缺少相应证据。
@@ -53,6 +55,32 @@ TOOL_SCHEMAS = [
 ]
 
 
+def clarify_local_reference(question: str, history: list[dict] | None) -> str | None:
+    """Ask about an unresolved project reference before searching local notes."""
+    if not re.search(r"(这个|那个|该|上述|刚才的)(项目|服务|系统|看板)", question):
+        return None
+    if re.search(r"分别|各自|比较|对比|两个", question):
+        return None
+    if not KNOWLEDGE_DIR.is_dir():
+        return None
+    names = {
+        path.stem for path in KNOWLEDGE_DIR.iterdir()
+        if path.is_file() and not path.is_symlink() and path.suffix.lower() in {".md", ".txt"}
+    }
+    recent = [
+        item.get("content", "") for item in (history or [])
+        if item.get("role") in {"user", "assistant"} and item.get("content")
+    ][-4:]
+    explicit = {name for name in names if name in question}
+    if len(explicit) == 1:
+        return None
+    candidates = explicit or {name for name in names if any(name in text for text in recent)}
+    local_context = re.search(r"本地|资料|知识库|笔记", question) or candidates
+    if local_context and len(candidates) != 1:
+        return "请问你指的是哪个项目或服务？请提供具体名称，我再查询本地资料。"
+    return None
+
+
 def execute_tool(
     name: str, arguments: dict, *, model: str = DEFAULT_MODEL, think: bool | str | None = False
 ) -> dict:
@@ -86,6 +114,12 @@ def run_agent(
     ]
     turn_start = len(messages)
     messages.append({"role": "user", "content": question})
+    clarification = clarify_local_reference(question, history) if tools_enabled else None
+    if clarification:
+        if history is not None:
+            history.extend([messages[-1], {"role": "assistant", "content": clarification}])
+        return clarification
+    sources: list[str] = []
     remaining_calls = 4
 
     while True:
@@ -98,6 +132,9 @@ def run_agent(
             answer = assistant_message.get("content", "").strip()
             if not answer:
                 raise ValueError("模型没有返回正文，请换一种方式提问。")
+            if sources and not any(source in answer for source in sources):
+                answer += "\n\n检索到的文件（供核对）：" + "、".join(sources)
+                messages[-1] = {**assistant_message, "content": answer}
             if history is not None:
                 history.extend(messages[turn_start:])
             return answer
@@ -112,6 +149,11 @@ def run_agent(
             if trace:
                 print(f"工具调用 · {name}", file=sys.stderr, flush=True)
             result = execute_tool(name, function.get("arguments", {}), model=model, think=tool_think)
+            if name == "search_notes":
+                for hit in result.get("results", []):
+                    source = hit.get("source")
+                    if isinstance(source, str) and source and source not in sources:
+                        sources.append(source)
             messages.append(
                 {
                     "role": "tool",
