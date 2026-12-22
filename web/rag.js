@@ -8,7 +8,8 @@
   const scopeButton = document.querySelector('#rag-scope');
   const buttons = [...document.querySelectorAll('[data-workspace]')];
   const labels = { chat: '对话', libraries: '知识库', documents: '文档与索引', memory: '长期记忆', tasks: '任务管理',
-    tools: '工具中心', approvals: '权限审批', automation: '自动化中心', runs: '执行日志' };
+    tools: '工具中心', approvals: '权限审批', automation: '自动化中心', runs: '执行日志',
+    models: '模型管理', evaluation: '评测中心' };
   const stateLabels = { queued: '等待处理', parsing: '正在解析', embedding: '正在向量化', ready: '已索引', failed: '处理失败' };
   const modeLabels = { keyword: '关键词检索', vector: '向量检索', hybrid: '混合检索' };
   let page = 'chat';
@@ -105,10 +106,12 @@
     const managesPersonal = page === 'memory' || page === 'tasks';
     const managesTools = page === 'tools' || page === 'approvals';
     const managesAutomation = page === 'automation' || page === 'runs';
+    const managesModels = page === 'models' || page === 'evaluation';
     manager.hidden = !managesKnowledge;
     document.querySelector('#personal-workspace').hidden = !managesPersonal;
     document.querySelector('#tools-workspace').hidden = !managesTools;
     document.querySelector('#automation-workspace').hidden = !managesAutomation;
+    document.querySelector('#model-lab').hidden = !managesModels;
     document.querySelector('#chat-sidebar').hidden = page !== 'chat';
     const history = document.querySelector('#history-actions');
     history.classList.toggle('rag-on-management', page !== 'chat');
@@ -125,6 +128,7 @@
     if (managesPersonal) window.personalUI?.open(page);
     if (managesTools) window.toolsUI?.open(page);
     if (managesAutomation) window.automationUI?.open(page);
+    if (managesModels) window.modelLabUI?.open(page);
   }
 
   function textField(label, name, value = '', max = 240, required = false) {

@@ -14,6 +14,7 @@ from automation_api import served as serve_automation
 from chat_ollama import capture_chat_usage
 from conversation_store import Conversation, ConversationStore, default_data_dir
 from local_agent import execute_tool, run_agent
+from model_lab import served as serve_models
 from ollama_models import ModelCatalog, model_tag
 from personal_api import asks_to_remember, maybe_propose, served as serve_personal
 from personal_store import PersonalError, PersonalStore
@@ -36,6 +37,8 @@ FILES = {
     "/tools.css": ("tools.css", "text/css; charset=utf-8"),
     "/automation.js": ("automation.js", "text/javascript; charset=utf-8"),
     "/automation.css": ("automation.css", "text/css; charset=utf-8"),
+    "/model-lab.js": ("model-lab.js", "text/javascript; charset=utf-8"),
+    "/model-lab.css": ("model-lab.css", "text/css; charset=utf-8"),
 }
 IDENTIFIER = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 CONVERSATIONS_PATH = "/api/conversations"
@@ -49,6 +52,7 @@ class ChatServer(ThreadingHTTPServer):
         self.catalog = ModelCatalog()
         directory = data_dir if data_dir is not None else default_data_dir()
         self.store = ConversationStore(directory)
+        self.model_report = directory / "model-lab-report.json"
         self.generation = Lock()
         self.rag = None
         self.personal = None
@@ -119,7 +123,8 @@ class ChatHandler(BaseHTTPRequestHandler):
         if not self.local_request():
             self.send_json(403, {"error": "请从本机浏览器打开聊天页。"})
             return
-        if serve_automation(self, "GET") or serve_tools(self, "GET") or serve_personal(self, "GET") or serve_rag(self, "GET"):
+        if (serve_models(self, "GET") or serve_automation(self, "GET") or serve_tools(self, "GET")
+                or serve_personal(self, "GET") or serve_rag(self, "GET")):
             return
         if self.path in FILES:
             file, content_type = FILES[self.path]

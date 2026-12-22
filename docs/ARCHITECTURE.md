@@ -67,7 +67,7 @@ Windows 默认数据文件为 `%LOCALAPPDATA%\LocalOllamaAssistant\conversations
 | Ollama | 客户端和服务均报告 0.40.25。现有 `qwen3.5:4b`、`my-local-assistant:latest` 均为 Q4_K_M，约 3.3 GB。采样时后者曾以 4096 上下文、100% GPU 加载。 |
 | 训练与解析依赖 | 系统 Python 中未发现 PyTorch、Transformers、PEFT、bitsandbytes、pypdf、python-docx 或 FastAPI。本次未安装依赖，未执行 CUDA 内核、WSL 环境或训练兼容性测试。 |
 
-两个 Ollama 标签的 `FROM` 权重文件列表一致，查询未发现适配器。`my-local-assistant` 使用 [Modelfile](../Modelfile) 配置系统提示词和参数，属于同权重的定制实例。RAG 在推理时提供检索证据，微调则在训练时更新适配器参数。项目当前没有已执行的独立训练。候选训练源 `Qwen/Qwen3.5-4B` 官方模型卡标记 Apache-2.0。实施时固定上游 revision、核对随模型保留的许可与说明，并记录数据的使用权。[官方模型卡](https://huggingface.co/Qwen/Qwen3.5-4B) · [Ollama Modelfile](https://docs.ollama.com/modelfile)
+两个原有 Ollama 标签的 `FROM` 权重文件列表一致，查询未发现适配器。`my-local-assistant` 使用 [Modelfile](../Modelfile) 配置系统提示词和参数，属于同权重的定制实例。RAG 在推理时提供检索证据，微调在训练时更新适配器参数。第五阶段的来源、权重版本和实际训练状态见 [模型报告](MODEL_REPORT.md)。[Ollama Modelfile](https://docs.ollama.com/modelfile)
 
 ## 3. 拟采用的架构
 
@@ -96,6 +96,8 @@ flowchart LR
 | 解析与检索 | 优先试用独立锁定版本的 pypdf 和 python-docx。PDF 保留实际页序，DOCX 记录段落或表格单元格，纯文本记录行段。图片型 PDF 显示需要 OCR 的状态，OCR 纳入后续评估。关键词使用 SQLite FTS5，中文先切分或生成词元。小库的向量存储可先用 SQLite BLOB，再对已过滤候选做余弦排序。混合检索用排名融合，可关闭或替换重排序器。是否引入向量扩展，以语料量、响应和资源实测为依据。 |
 | 异步任务 | 文档索引与计划任务使用数据库队列和有限并发，本机初始配置各阶段按资源分配。状态、重试、租约和取消均可恢复。模型调用跨对话与任务共享资源预算。 |
 | 技术选择 | 首阶段沿用标准库服务器、原生前端、SQLite 和 Ollama。若版本化 API、校验与流式路由的复杂度经评审超出可维护范围，再评估 FastAPI。Vue/TypeScript、LangGraph 和 PostgreSQL/pgvector 分别以界面复杂度、持续编排复杂度、大规模索引或多用户并发的实测需求为引入依据。 |
+
+第五阶段的模型工作区读取 Ollama 清单和本机显存快照。训练由独立 Python 环境运行，记录适配器与对照评测。网页只读取合格的本地评测记录。此阶段使用既有 SQLite 模式，无需数据库迁移。
 
 ## 4. 数据、迁移与回滚
 

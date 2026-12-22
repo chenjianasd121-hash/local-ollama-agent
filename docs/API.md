@@ -93,3 +93,12 @@
 计划参数包括 `name`、`tool`（`calculate`、`search_notes`、`weather`）、`content`、`frequency`（`once`、`daily`、`weekly`）、`time`（`HH:MM`）、`zone`（`Asia/Shanghai` 或 `UTC`）、`missed`（`once` 或 `skip`）和 `retries`（0 或 1）。单次含 `date`（`YYYY-MM-DD`），每周按 `weekday` 指定 0 到 6，0 为星期日。
 
 运行区分计划触发、恢复补跑、手动触发、重试和对话调用。执行状态由服务器给出。查询详情时，已批准、拒绝或过期的对话审批会同步到对应运行日志。
+
+## 第五阶段 · 模型清单与评测记录
+
+| 请求 | 主要字段 |
+| --- | --- |
+| `GET /api/model-lab` | 返回 `status`、`ollama`、`default`、本机模型清单 `models` 和 GPU 快照 `gpu`。显存以 MiB 计，快照不可用时为 `null`。 |
+| `GET /api/model-lab/report` | 返回 `report`。状态为 `pending`、`unavailable`、`blocked`、`first_step_verified` 或 `verified`。通过的完整报告含首步显存、训练配置、对照统计及逐题结果。 |
+
+两个端点为只读。评测数据读取自应用数据目录的 `model-lab-report.json`。文件缺失时显示「未执行」。训练通过独立命令运行，网页请求不会消耗 GPU 启动训练。
