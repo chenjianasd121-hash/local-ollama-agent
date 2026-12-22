@@ -1,8 +1,14 @@
 const sidebar = document.querySelector('#sidebar');
+const shell = document.querySelector('#shell');
+const workspace = document.querySelector('#workspace');
 const menu = document.querySelector('#menu');
+const closeSidebarButton = document.querySelector('#close-sidebar');
 const scrim = document.querySelector('#scrim');
 const threads = document.querySelector('#threads');
+const searchHistory = document.querySelector('#search-history');
+const themeButton = document.querySelector('#theme');
 const welcome = document.querySelector('#welcome');
+const suggestions = document.querySelector('#suggestions');
 const messages = document.querySelector('#messages');
 const scrollArea = document.querySelector('#scroll-area');
 const form = document.querySelector('#chat-form');
@@ -17,6 +23,8 @@ const exportButton = document.querySelector('#export-chat');
 const deleteButton = document.querySelector('#delete-chat');
 const profileKey = 'local-ollama-assistant-profile';
 const profile = getProfile();
+const themeKey = 'local-ollama-assistant-theme';
+const compactLayout = window.matchMedia('(max-width: 760px)');
 
 const conversations = [];
 let active;
@@ -46,16 +54,46 @@ function element(tag, className, text) {
   return node;
 }
 
-function setSidebar(open) {
-  sidebar.classList.toggle('is-open', open);
-  menu.setAttribute('aria-expanded', String(open));
-  menu.setAttribute('aria-label', open ? '关闭对话侧栏' : '打开对话侧栏');
-  scrim.hidden = !open;
+function setMobileSidebar(open) {
+  const visible = compactLayout.matches && open;
+  sidebar.classList.toggle('is-open', visible);
+  workspace.inert = visible;
+  scrim.hidden = !visible;
+  menu.setAttribute('aria-expanded', String(compactLayout.matches ? visible : !shell.classList.contains('sidebar-collapsed')));
+}
+
+function openSidebar() {
+  if (compactLayout.matches) setMobileSidebar(true);
+  else shell.classList.remove('sidebar-collapsed');
+  menu.setAttribute('aria-expanded', 'true');
+  closeSidebarButton.focus();
+}
+
+function closeSidebar() {
+  if (compactLayout.matches) setMobileSidebar(false);
+  else {
+    shell.classList.add('sidebar-collapsed');
+    menu.setAttribute('aria-expanded', 'false');
+  }
+  menu.focus();
+}
+
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  themeButton.setAttribute('aria-pressed', String(theme === 'dark'));
+}
+
+function initializeTheme() {
+  try {
+    applyTheme(localStorage.getItem(themeKey) === 'dark' ? 'dark' : 'light');
+  } catch {
+    applyTheme('light');
+  }
 }
 
 function selectConversation(conversation) {
   active = conversation;
-  setSidebar(false);
+  setMobileSidebar(false);
   render();
   if (!conversation.loaded && !conversation.loading) loadConversation(conversation);
 }
@@ -76,6 +114,7 @@ function conversationFrom(summary = {}) {
 }
 
 function newConversation() {
+  searchHistory.value = '';
   const empty = conversations.find((conversation) => !conversation.revision && !conversation.pending && !conversation.draft);
   if (empty) return selectConversation(empty);
   const conversation = conversationFrom();
@@ -131,17 +170,28 @@ async function restoreHistory() {
 }
 
 function renderThreads() {
+  const query = searchHistory.value.trim().toLocaleLowerCase();
+  const filtered = conversations.filter(({ title }) => title.toLocaleLowerCase().includes(query));
+  const focusedId = threads.contains(document.activeElement) ? document.activeElement.dataset.conversation : null;
   threads.replaceChildren();
-  for (const conversation of conversations) {
+  for (const conversation of filtered) {
     const row = element('button', 'thread');
     row.type = 'button';
+    row.dataset.conversation = conversation.id;
+    row.title = conversation.title;
     row.setAttribute('aria-current', String(conversation === active));
     const icon = element('span', 'thread-icon');
     icon.setAttribute('aria-hidden', 'true');
     row.append(icon, element('span', '', conversation.title));
-    row.addEventListener('click', () => selectConversation(conversation));
+    row.addEventListener('click', () => {
+      const wasMobile = compactLayout.matches;
+      selectConversation(conversation);
+      if (wasMobile) menu.focus();
+    });
     threads.append(row);
+    if (focusedId === conversation.id && !compactLayout.matches) row.focus({ preventScroll: true });
   }
+  if (!filtered.length) threads.append(element('p', 'threads-empty', query ? '没有匹配的对话' : '暂无对话'));
 }
 
 function renderInline(destination, text) {
@@ -156,11 +206,24 @@ function renderInline(destination, text) {
   }
 }
 
+function messageMeta(user, model) {
+  const meta = element('div', 'message-meta');
+  if (!user) {
+    const mark = element('span', 'mark mark-small');
+    mark.setAttribute('aria-hidden', 'true');
+    for (let i = 0; i < 4; i += 1) mark.append(element('i'));
+    meta.append(mark);
+  }
+  meta.append(element('span', 'message-label', user ? '你' : '本地助手'));
+  if (!user && model) meta.append(element('span', 'message-model', modelLabel(model)));
+  return meta;
+}
+
 function messageNode(entry) {
   const user = entry.role === 'user';
   const article = element('article', `message ${user ? 'message-user' : 'message-assistant'}`);
   const body = element('div', 'message-body');
-  article.append(element('div', 'message-label', user ? '你' : `本地助手 · ${modelLabel(entry.model)}`), body);
+  article.append(messageMeta(user, entry.model), body);
   if (user) {
     body.textContent = entry.content;
   } else {
@@ -174,17 +237,37 @@ function messageNode(entry) {
         renderInline(body, block);
       }
     }
+    const actions = element('div', 'message-actions');
     const labels = { search_notes: '已查项目资料', match_job: '已对照岗位要求' };
-    for (const tool of entry.tools) {
-      if (Object.hasOwn(labels, tool)) article.append(element('span', 'tool-chip', labels[tool]));
+    for (const tool of entry.tools ?? []) {
+      if (Object.hasOwn(labels, tool)) actions.append(element('span', 'tool-chip', labels[tool]));
     }
+    if (navigator.clipboard?.writeText) {
+      const copy = element('button', 'copy-button', '复制回复');
+      copy.type = 'button';
+      copy.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(entry.content);
+          copy.textContent = '已复制';
+          announcement.textContent = '已复制回复。';
+        } catch {
+          copy.textContent = '复制失败';
+          announcement.textContent = '复制失败，请手动选择回复文字。';
+        }
+        setTimeout(() => { copy.textContent = '复制回复'; }, 1500);
+      });
+      actions.append(copy);
+    }
+    if (actions.childElementCount) article.append(actions);
   }
   return article;
 }
 
 function renderMessages() {
   const hasMessages = Boolean(active.revision || active.entries.length || active.pending);
+  workspace.classList.toggle('show-welcome', !hasMessages);
   welcome.hidden = hasMessages;
+  suggestions.hidden = hasMessages;
   messages.hidden = !hasMessages;
   messages.replaceChildren(...active.entries.map(messageNode));
   if (active.loading && !active.entries.length) {
@@ -195,7 +278,7 @@ function renderMessages() {
     const pending = element('article', 'message message-pending');
     const body = element('div', 'message-body');
     body.append(element('span', 'pulse'), active.pending.thinking ? '正在思考…' : '正在生成回复…');
-    pending.append(element('div', 'message-label', `本地助手 · ${modelLabel(active.pending.model)}`), body);
+    pending.append(messageMeta(false, active.pending.model), body);
     messages.append(pending);
   }
   scrollArea.scrollTop = scrollArea.scrollHeight;
@@ -225,7 +308,7 @@ function render() {
   updateComposer();
 }
 
-function modelLabel(name) {
+function modelLabel(name = '') {
   return name.endsWith(':latest') ? name.slice(0, -7) : name;
 }
 
@@ -369,8 +452,20 @@ document.querySelector('#new-chat').addEventListener('click', () => {
   newConversation();
   prompt.focus();
 });
-menu.addEventListener('click', () => setSidebar(scrim.hidden));
-scrim.addEventListener('click', () => setSidebar(false));
+menu.addEventListener('click', openSidebar);
+closeSidebarButton.addEventListener('click', closeSidebar);
+scrim.addEventListener('click', closeSidebar);
+compactLayout.addEventListener('change', () => {
+  const restoreFocus = sidebar.contains(document.activeElement);
+  setMobileSidebar(false);
+  if (restoreFocus && (compactLayout.matches || shell.classList.contains('sidebar-collapsed'))) menu.focus();
+});
+searchHistory.addEventListener('input', renderThreads);
+themeButton.addEventListener('click', () => {
+  const theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  applyTheme(theme);
+  try { localStorage.setItem(themeKey, theme); } catch { /* Theme lasts for this page. */ }
+});
 modelSelect.addEventListener('change', () => {
   preferredModel = modelSelect.value;
   updateModelControls();
@@ -382,8 +477,20 @@ exportButton.addEventListener('click', exportConversation);
 deleteButton.addEventListener('click', deleteConversation);
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && !scrim.hidden) {
-    setSidebar(false);
-    menu.focus();
+    event.preventDefault();
+    closeSidebar();
+  }
+  if (event.key === 'Tab' && !scrim.hidden) {
+    const controls = [...sidebar.querySelectorAll('button:not(:disabled), input')].filter((node) => node.getClientRects().length);
+    const first = controls[0];
+    const last = controls.at(-1);
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last?.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first?.focus();
+    }
   }
 });
 for (const button of document.querySelectorAll('[data-prompt]')) {
@@ -406,6 +513,7 @@ prompt.addEventListener('keydown', (event) => {
 });
 form.addEventListener('submit', sendMessage);
 
+initializeTheme();
 newConversation();
 refreshStatus();
 window.setInterval(refreshStatus, 20_000);

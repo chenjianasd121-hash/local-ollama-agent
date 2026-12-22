@@ -3,63 +3,79 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="light dark">
   <title>本地助手</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/chat.js" defer></script>
 </head>
 <body>
-  <div class="shell">
+  <div class="shell" id="shell">
     <aside class="sidebar" id="sidebar" aria-label="对话侧栏">
-      <div class="brand"><span class="mark mark-small" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>本地助手</span></div>
-      <button class="new-button" id="new-chat" type="button"><span aria-hidden="true">＋</span> 新建对话</button>
-      <div class="threads-heading">对话列表</div>
-      <nav class="threads" id="threads" aria-label="对话列表"></nav>
+      <div class="brand-row">
+        <div class="brand"><span class="mark mark-small" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>本地助手</span></div>
+        <button class="icon-button sidebar-close" id="close-sidebar" type="button" aria-label="收起对话侧栏" title="收起侧栏"><span class="icon icon-panel" aria-hidden="true"></span></button>
+      </div>
+      <button class="new-button" id="new-chat" type="button"><span class="icon icon-plus" aria-hidden="true"></span>新建对话</button>
+      <div class="history-search">
+        <span class="icon icon-search" aria-hidden="true"></span>
+        <label class="visually-hidden" for="search-history">搜索对话标题</label>
+        <input id="search-history" type="search" placeholder="搜索对话" autocomplete="off">
+      </div>
+      <h2 class="threads-heading" id="threads-title">最近对话</h2>
+      <nav class="threads" id="threads" aria-labelledby="threads-title"></nav>
       <div class="sidebar-footer">
         <div class="history-actions" id="history-actions" hidden>
-          <button type="button" id="export-chat">导出对话</button>
-          <button type="button" id="delete-chat" hidden>删除对话</button>
+          <button type="button" id="export-chat">导出当前对话</button>
+          <button type="button" id="delete-chat" hidden>删除</button>
         </div>
-        <div class="status" id="status" data-state="checking"><span class="status-dot" aria-hidden="true"></span><span id="status-text">正在连接 Ollama</span></div>
-        <div class="status-note" id="history-note">对话保存在当前页面</div>
+        <div class="connection">
+          <span class="connection-icon" aria-hidden="true"><span class="icon icon-device"></span></span>
+          <div class="connection-copy">
+            <div class="status" id="status" data-state="checking"><span class="status-dot" aria-hidden="true"></span><span id="status-text">正在连接 Ollama</span></div>
+            <div class="status-note" id="history-note">正在读取保存状态</div>
+          </div>
+        </div>
       </div>
     </aside>
-    <button class="scrim" id="scrim" type="button" aria-label="关闭对话侧栏" hidden></button>
-    <main class="workspace">
+    <button class="scrim" id="scrim" type="button" aria-label="关闭对话侧栏" tabindex="-1" hidden></button>
+    <main class="workspace show-welcome" id="workspace">
       <header class="topbar">
-        <button type="button" class="menu-button" id="menu" aria-label="打开对话侧栏" aria-controls="sidebar" aria-expanded="false"><span aria-hidden="true"></span></button>
-        <span class="view-title">对话</span>
+        <button type="button" class="icon-button menu-button" id="menu" aria-label="打开对话侧栏" aria-controls="sidebar" aria-expanded="false" title="打开侧栏"><span class="icon icon-panel" aria-hidden="true"></span></button>
         <label class="model-picker" for="model-select">
-          <span class="visually-hidden">当前模型</span>
+          <span class="model-caption">模型</span>
           <select class="model-badge" id="model-select" disabled><option value="">正在读取模型…</option></select>
+          <span class="icon icon-chevron" aria-hidden="true"></span>
         </label>
+        <button class="icon-button theme-button" id="theme" type="button" aria-label="深色主题" aria-pressed="false" title="切换明暗主题"><span class="icon theme-icon" aria-hidden="true"></span></button>
       </header>
-      <div class="scroll-area" id="scroll-area">
-        <section class="welcome" id="welcome" aria-labelledby="welcome-title">
-          <div class="mark mark-hero" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
-          <h1 id="welcome-title">今天想聊什么？</h1>
-          <p class="welcome-copy">自由聊天、学习新知识，或查找自己的项目资料。</p>
-          <div class="suggestions" aria-label="提问示例">
-            <button type="button" data-prompt="用一个生活中的例子解释 AI Agent 和工作流的区别。"><span class="card-icon" aria-hidden="true">✦</span><span class="card-title">学个新概念</span><span class="card-copy">AI Agent 和工作流有什么区别？</span></button>
-            <button type="button" data-prompt="查本地资料，极光任务看板用了哪个页面组件库？请标出来源。"><span class="card-icon" aria-hidden="true">⌕</span><span class="card-title">查项目资料</span><span class="card-copy">极光任务看板用到了什么？</span></button>
-            <button type="button" data-prompt="请对照技能。岗位要求 Python 和 Docker。项目经历是我用 Python 写了接口，还没实际使用 Docker。"><span class="card-icon" aria-hidden="true">≡</span><span class="card-title">对照岗位要求</span><span class="card-copy">看看项目经历覆盖了哪些技能。</span></button>
+      <div class="chat-layout">
+        <div class="scroll-area" id="scroll-area">
+          <section class="welcome content-width" id="welcome" aria-labelledby="welcome-title">
+            <div class="mark mark-hero" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+            <h1 id="welcome-title">今天想聊些什么？</h1>
+            <p class="welcome-copy">自由聊天、学习新知识，或查找你的项目资料。</p>
+          </section>
+          <section class="messages content-width" id="messages" aria-label="聊天记录" hidden></section>
+        </div>
+        <footer class="composer-area content-width">
+          <p class="error" id="error" role="alert" hidden></p>
+          <form class="composer" id="chat-form">
+            <label class="visually-hidden" for="prompt">输入消息</label>
+            <textarea id="prompt" rows="1" maxlength="12000" placeholder="给本地助手发消息…"></textarea>
+            <div class="composer-actions">
+              <label class="thinking-control"><input id="think" type="checkbox"><span class="thinking-chip"><span class="icon icon-spark" aria-hidden="true"></span><span>深度思考</span></span></label>
+              <button type="submit" id="send" class="send-button" aria-label="发送消息" title="发送消息" disabled><span class="icon icon-up" aria-hidden="true"></span></button>
+            </div>
+          </form>
+          <div class="suggestions" id="suggestions" aria-label="提问示例">
+            <button type="button" data-prompt="用一个生活中的例子解释 AI Agent 和工作流的区别。"><span class="card-icon learn" aria-hidden="true"><span class="icon icon-spark"></span></span><span class="card-text"><span class="card-title">学个新概念</span><span class="card-copy">了解 Agent 和工作流</span></span><span class="card-arrow" aria-hidden="true">↗</span></button>
+            <button type="button" data-prompt="查本地资料，极光任务看板用了哪个页面组件库？请标出来源。"><span class="card-icon notes" aria-hidden="true"><span class="icon icon-search"></span></span><span class="card-text"><span class="card-title">查项目资料</span><span class="card-copy">从本地笔记中找答案</span></span><span class="card-arrow" aria-hidden="true">↗</span></button>
+            <button type="button" data-prompt="请对照技能。岗位要求 Python 和 Docker。项目经历是我用 Python 写了接口，还没实际使用 Docker。"><span class="card-icon career" aria-hidden="true"><span class="icon icon-briefcase"></span></span><span class="card-text"><span class="card-title">对照岗位要求</span><span class="card-copy">查看技能匹配与缺口</span></span><span class="card-arrow" aria-hidden="true">↗</span></button>
           </div>
-        </section>
-        <section class="messages" id="messages" aria-label="聊天记录" hidden></section>
+          <div class="composer-hint"><kbd>Enter</kbd> 发送<span aria-hidden="true">·</span><kbd>Shift + Enter</kbd> 换行</div>
+          <span class="visually-hidden" id="announcement" aria-live="polite"></span>
+        </footer>
       </div>
-      <footer class="composer-area">
-        <p class="error" id="error" role="alert" hidden></p>
-        <form class="composer" id="chat-form">
-          <label class="visually-hidden" for="prompt">输入消息</label>
-          <textarea id="prompt" rows="2" maxlength="12000" placeholder="给本地助手发消息…"></textarea>
-          <div class="composer-actions">
-            <label class="thinking-control"><input id="think" type="checkbox"><span class="switch" aria-hidden="true"></span><span>思考模式</span></label>
-            <button type="submit" id="send" class="send-button" aria-label="发送消息" disabled>发送 <span aria-hidden="true">↑</span></button>
-          </div>
-        </form>
-        <div class="composer-hint">Enter 发送 <span aria-hidden="true">·</span> Shift + Enter 换行</div>
-        <span class="visually-hidden" id="announcement" aria-live="polite"></span>
-      </footer>
     </main>
   </div>
 </body>
