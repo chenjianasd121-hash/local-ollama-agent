@@ -1,6 +1,19 @@
 # 本地 LLM、工作流与 Agent 实战
 
-这个项目以本地求职助手为例，把 Qwen 模型调用、结构化技能提取、岗位对照工作流、工具调用和个人知识库放在同一个项目里。Python 脚本使用标准库，连接本机 Ollama。
+这个项目以本地求职助手为例，把 Qwen 模型调用、结构化技能提取、岗位对照工作流、工具调用和个人知识库放在同一个项目里。Python 核心使用标准库连接本机 Ollama，PDF 和 Word 解析使用独立依赖。
+
+## 第一阶段 · 专属知识库
+
+Windows 首次准备环境，在项目目录运行下列命令。准备过程会安装锁定的 PDF、DOCX 解析依赖，并在缺少模型时下载免费本地权重。后续启动使用不带参数的命令。
+
+```powershell
+.\start-agent.cmd -Prepare
+.\start-agent.cmd
+```
+
+打开 [本地助手](http://127.0.0.1:8767/)，创建知识库并添加 PDF、DOCX、TXT 或 Markdown。文档显示「已索引」后，回到对话，点「知识问答」选择知识库及检索范围。点击回答中的编号可查阅对应片段和定位。普通聊天仍可在同一个范围对话框中选择。
+
+知识库使用独立的 `platform.sqlite3` 保存上传副本和索引，原聊天仍使用 `conversations.sqlite3`。二者都在用户数据目录中。`--data-dir` 可用于独立试验。扫描 PDF 需先生成文本层。手动启动、接口、安全边界和验证命令见 [API](docs/API.md)、[安全说明](docs/SECURITY.md) 与 [测试报告](docs/TEST_REPORT.md)。
 
 ### 来源与追问
 
@@ -19,11 +32,12 @@ python -X utf8 evals/evaluate_agent.py --model qwen3.5:4b --repeat 3
 
 ## 在浏览器里聊天
 
-准备 Python 3.10 或更新版本和 Ollama。启动 Ollama，从下载后的项目目录运行下面两条命令。
+准备 Python 3.10 或更新版本和 Ollama。以下手动启动使用已经准备好的 Windows 虚拟环境。有其他 Python 环境时，激活已安装 `requirements.txt` 的环境即可。
 
 ```text
 ollama pull qwen3.5:4b
-python -X utf8 web_chat.py --port 8767 --model qwen3.5:4b
+ollama pull qwen3-embedding:0.6b
+.venv\Scripts\python.exe -B -X utf8 web_chat.py --port 8767 --model qwen3.5:4b
 ```
 
 打开 [本地聊天页](http://127.0.0.1:8767/)。系统只有 `python3` 命令时，替换上面的 `python`。使用右上角的菜单可以选择 Ollama 里已安装的本地聊天模型。创建了 `my-local-assistant` 后，可以将它选为默认模型。端口被占用时，指定其他端口并按终端输出的地址访问。

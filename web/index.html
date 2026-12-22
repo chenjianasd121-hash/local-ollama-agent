@@ -6,7 +6,9 @@
   <meta name="color-scheme" content="light dark">
   <title>本地助手</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/rag.css">
   <script src="/chat.js" defer></script>
+  <script src="/rag.js" defer></script>
 </head>
 <body>
   <div class="shell" id="shell">
@@ -15,6 +17,12 @@
         <div class="brand"><span class="mark mark-small" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>本地助手</span></div>
         <button class="icon-button sidebar-close" id="close-sidebar" type="button" aria-label="收起对话侧栏" title="收起侧栏"><span class="icon icon-panel" aria-hidden="true"></span></button>
       </div>
+      <nav class="workspace-nav" aria-label="工作台导航">
+        <button type="button" data-workspace="chat" aria-current="page">对话</button>
+        <button type="button" data-workspace="libraries">知识库</button>
+        <button type="button" data-workspace="documents">文档与索引</button>
+      </nav>
+      <div id="chat-sidebar">
       <button class="new-button" id="new-chat" type="button"><span class="icon icon-plus" aria-hidden="true"></span>新建对话</button>
       <div class="history-search">
         <span class="icon icon-search" aria-hidden="true"></span>
@@ -23,6 +31,7 @@
       </div>
       <h2 class="threads-heading" id="threads-title">最近对话</h2>
       <nav class="threads" id="threads" aria-labelledby="threads-title"></nav>
+      </div>
       <div class="sidebar-footer">
         <div class="history-actions" id="history-actions" hidden>
           <button type="button" id="export-chat">导出当前对话</button>
@@ -46,8 +55,10 @@
           <select class="model-badge" id="model-select" disabled><option value="">正在读取模型…</option></select>
           <span class="icon icon-chevron" aria-hidden="true"></span>
         </label>
+        <span class="workspace-label" id="workspace-label" hidden></span>
         <button class="icon-button theme-button" id="theme" type="button" aria-label="深色主题" aria-pressed="false" title="切换明暗主题"><span class="icon theme-icon" aria-hidden="true"></span></button>
       </header>
+      <div class="chat-workflow" id="chat-workflow">
       <div class="chat-layout">
         <div class="scroll-area" id="scroll-area">
           <section class="welcome content-width" id="welcome" aria-labelledby="welcome-title">
@@ -63,7 +74,10 @@
             <label class="visually-hidden" for="prompt">输入消息</label>
             <textarea id="prompt" rows="1" maxlength="12000" placeholder="给本地助手发消息…"></textarea>
             <div class="composer-actions">
-              <label class="thinking-control"><input id="think" type="checkbox"><span class="thinking-chip"><span class="icon icon-spark" aria-hidden="true"></span><span>深度思考</span></span></label>
+              <div class="composer-options">
+                <label class="thinking-control"><input id="think" type="checkbox"><span class="thinking-chip"><span class="icon icon-spark" aria-hidden="true"></span><span>深度思考</span></span></label>
+                <button type="button" class="rag-button scope-button" id="rag-scope">知识问答</button>
+              </div>
               <button type="submit" id="send" class="send-button" aria-label="发送消息" title="发送消息" disabled><span class="icon icon-up" aria-hidden="true"></span></button>
             </div>
           </form>
@@ -76,7 +90,11 @@
           <span class="visually-hidden" id="announcement" aria-live="polite"></span>
         </footer>
       </div>
+      <aside class="rag-sources" id="rag-sources" aria-label="引用与检索结果" hidden></aside>
+      </div>
+      <section class="rag-workspace" id="rag-workspace" aria-label="知识库工作区" hidden></section>
     </main>
   </div>
+  <dialog class="rag-modal" id="rag-modal" aria-labelledby="rag-modal-title"></dialog>
 </body>
 </html>

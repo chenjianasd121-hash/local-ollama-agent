@@ -93,6 +93,7 @@ function initializeTheme() {
 
 function selectConversation(conversation) {
   active = conversation;
+  window.knowledgeUI?.closeSources();
   setMobileSidebar(false);
   render();
   if (!conversation.loaded && !conversation.loading) loadConversation(conversation);
@@ -227,17 +228,27 @@ function messageNode(entry) {
   if (user) {
     body.textContent = entry.content;
   } else {
-    const blocks = entry.content.split(/```[^\n]*\n([\s\S]*?)```/g);
-    for (const [index, block] of blocks.entries()) {
-      if (index % 2) {
-        const pre = element('pre');
-        pre.append(element('code', '', block.trimEnd()));
-        body.append(pre);
-      } else {
-        renderInline(body, block);
+    if (entry.rag && window.knowledgeUI) {
+      window.knowledgeUI.renderAnswer(body, entry);
+    } else {
+      const blocks = entry.content.split(/```[^\n]*\n([\s\S]*?)```/g);
+      for (const [index, block] of blocks.entries()) {
+        if (index % 2) {
+          const pre = element('pre');
+          pre.append(element('code', '', block.trimEnd()));
+          body.append(pre);
+        } else {
+          renderInline(body, block);
+        }
       }
     }
     const actions = element('div', 'message-actions');
+    if (entry.rag && window.knowledgeUI) {
+      const sources = element('button', 'copy-button', '引用与检索结果');
+      sources.type = 'button';
+      sources.addEventListener('click', () => window.knowledgeUI.showSources(entry.rag));
+      actions.append(sources);
+    }
     const labels = { search_notes: '已查项目资料', match_job: '已对照岗位要求' };
     for (const tool of entry.tools ?? []) {
       if (Object.hasOwn(labels, tool)) actions.append(element('span', 'tool-chip', labels[tool]));
@@ -277,7 +288,8 @@ function renderMessages() {
     messages.append(messageNode({ role: 'user', content: active.pending.question }));
     const pending = element('article', 'message message-pending');
     const body = element('div', 'message-body');
-    body.append(element('span', 'pulse'), active.pending.thinking ? '正在思考…' : '正在生成回复…');
+    body.append(element('span', 'pulse'), active.pending.rag ? '正在检索知识库并核对证据…'
+      : active.pending.thinking ? '正在思考…' : '正在生成回复…');
     pending.append(messageMeta(false, active.pending.model), body);
     messages.append(pending);
   }
@@ -369,11 +381,17 @@ async function sendMessage(event) {
   const question = prompt.value.trim();
   const model = models.get(modelSelect.value);
   if (!question || !model || generating || !active.loaded || active.loading || active.deleting) return;
+  const rag = window.knowledgeUI?.scope();
+  if (rag && question.length > 2500) {
+    active.error = '知识问答的问题最多 2500 个字符。';
+    render();
+    return;
+  }
 
   const conversation = active;
   const thinking = model.thinking && think.checked;
   generating = true;
-  conversation.pending = { question, thinking, model: model.name };
+  conversation.pending = { question, thinking, model: model.name, rag };
   conversation.draft = '';
   conversation.error = '';
   render();
@@ -385,20 +403,22 @@ async function sendMessage(event) {
       headers: { 'Content-Type': 'application/json', 'X-Local-Profile': profile.id },
       body: JSON.stringify({
         session: conversation.id, message: question, revision: conversation.revision, think: thinking, model: model.name,
+        ...(rag ? { rag } : {}),
       }),
     });
     const result = await response.json();
-    if (response.status === 409 && persistentHistory && await loadConversation(conversation)) {
+    if (response.status === 409 && !result.code && persistentHistory && await loadConversation(conversation)) {
       throw new Error('已加载最新对话。请核对后重新发送。');
     }
     if (!response.ok) throw new Error(result.error);
     conversation.entries.push(
       { role: 'user', content: question },
-      { role: 'assistant', content: result.answer, tools: result.tools, model: result.model ?? model.name },
+      { role: 'assistant', content: result.answer, tools: result.tools, model: result.model ?? model.name, rag: result.rag },
     );
     conversation.revision = result.revision;
     if (conversation.revision === 1) conversation.title = question.replace(/\s+/g, ' ').slice(0, 36);
     announcement.textContent = '本地助手已回复。';
+    if (result.rag && conversation === active) window.knowledgeUI?.showSources(result.rag, null, false);
   } catch (failure) {
     if (!conversation.draft) conversation.draft = question;
     conversation.error = failure instanceof TypeError ? '无法连接网页服务，请确认服务正在运行。' : failure.message;
@@ -415,7 +435,11 @@ function exportConversation() {
   if (!entries.length) return;
   const text = [`# ${title}`, ...entries.map((entry) => {
     const role = entry.role === 'user' ? '你' : `本地助手 · ${modelLabel(entry.model)}`;
-    return `## ${role}\n\n${entry.content}`;
+    const references = entry.rag?.citations.map(({id, number}) => {
+      const candidate = entry.rag.candidates.find(item => item.id === id);
+      return candidate ? `[${number}] ${candidate.name} · ${candidate.location} · v${candidate.version}` : '';
+    }).filter(Boolean).join('\n') ?? '';
+    return `## ${role}\n\n${entry.content}${references ? '\n\n' + references : ''}`;
   })].join('\n\n');
   const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
   const link = document.createElement('a');

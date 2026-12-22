@@ -1,5 +1,6 @@
 import argparse
 import json
+import logging
 import re
 import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -10,6 +11,9 @@ from urllib.error import HTTPError, URLError
 from conversation_store import Conversation, ConversationStore, default_data_dir
 from local_agent import run_agent
 from ollama_models import ModelCatalog, model_tag
+from rag_api import scope_from, served as serve_rag
+from rag_service import DEFAULT_EMBED_MODEL, RagService
+from rag_store import RagError
 
 
 ASSETS = Path(__file__).resolve().parent / "web"
@@ -17,6 +21,8 @@ FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/chat.js": ("chat.js", "text/javascript; charset=utf-8"),
+    "/rag.js": ("rag.js", "text/javascript; charset=utf-8"),
+    "/rag.css": ("rag.css", "text/css; charset=utf-8"),
 }
 IDENTIFIER = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 CONVERSATIONS_PATH = "/api/conversations"
@@ -25,12 +31,23 @@ STORAGE_ERROR = {"error": "目前无法访问本机聊天记录，请稍后重�
 
 
 class ChatServer(ThreadingHTTPServer):
-    def __init__(self, port: int, model: str, data_dir: Path | None = None):
+    def __init__(self, port: int, model: str, data_dir: Path | None = None, *, embedding_model=DEFAULT_EMBED_MODEL):
         self.model = model
         self.catalog = ModelCatalog()
-        self.store = ConversationStore(data_dir if data_dir is not None else default_data_dir())
+        directory = data_dir if data_dir is not None else default_data_dir()
+        self.store = ConversationStore(directory)
         self.generation = Lock()
+        self.rag = None
         super().__init__(("127.0.0.1", port), ChatHandler)
+        try:
+            self.rag = RagService(directory, embedding_model, model_lock=self.generation)
+        except (OSError, sqlite3.Error, ValueError):
+            logging.warning("本机知识库初始化失败，原有聊天服务仍可使用。", exc_info=True)
+
+    def server_close(self):
+        if self.rag:
+            self.rag.close()
+        super().server_close()
 
 
 class ChatHandler(BaseHTTPRequestHandler):
@@ -70,6 +87,8 @@ class ChatHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if not self.local_request():
             self.send_json(403, {"error": "请从本机浏览器打开聊天页。"})
+            return
+        if serve_rag(self, "GET"):
             return
         if self.path in FILES:
             file, content_type = FILES[self.path]
@@ -111,6 +130,8 @@ class ChatHandler(BaseHTTPRequestHandler):
         if not self.local_request():
             self.send_json(403, {"error": "请从本机浏览器打开聊天页。"})
             return
+        if serve_rag(self, "DELETE"):
+            return
         if not self.path.startswith(f"{CONVERSATIONS_PATH}/"):
             self.send_json(404, {"error": "接口不存在。"})
             return
@@ -129,9 +150,23 @@ class ChatHandler(BaseHTTPRequestHandler):
         finally:
             self.server.generation.release()
 
+    def rag_write(self, method: str) -> None:
+        if not self.local_request():
+            self.send_json(403, {"error": "请从本机浏览器打开聊天页。"})
+        elif not serve_rag(self, method):
+            self.send_json(404, {"error": "接口不存在。"})
+
+    def do_PATCH(self) -> None:
+        self.rag_write("PATCH")
+
+    def do_PUT(self) -> None:
+        self.rag_write("PUT")
+
     def do_POST(self) -> None:
         if not self.local_request():
             self.send_json(403, {"error": "请从本机浏览器打开聊天页。"})
+            return
+        if serve_rag(self, "POST"):
             return
         if self.path != "/api/chat":
             self.send_json(404, {"error": "接口不存在。"})
@@ -157,6 +192,12 @@ class ChatHandler(BaseHTTPRequestHandler):
                 raise ValueError
             if type(think) is not bool or type(revision) is not int or revision < 0:
                 raise ValueError
+            rag_scope = scope_from(body["rag"]) if "rag" in body else None
+            if rag_scope and (len(question) > 2500 or not self.headers.get("X-Local-Profile")):
+                raise RagError("invalid_question", "知识问答需要浏览器标识，问题最多 2500 个字符。")
+        except RagError as error:
+            self.send_json(error.status, {"code": error.code, "error": str(error)})
+            return
         except (AttributeError, KeyError, TypeError, ValueError):
             self.send_json(400, {"error": "请输入 1 到 12000 字符的消息。"})
             return
@@ -165,7 +206,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             self.send_json(429, {"error": "本地模型正在回答另一条消息，请稍后重试。"})
             return
         try:
-            status, reply = self.answer(profile, session, question, revision, think, name)
+            status, reply = self.answer(profile, session, question, revision, think, name, rag_scope=rag_scope)
         except sqlite3.Error:
             status, reply = 503, STORAGE_ERROR
         finally:
@@ -173,11 +214,13 @@ class ChatHandler(BaseHTTPRequestHandler):
         self.send_json(status, reply)
 
     def answer(
-        self, profile: str, session: str, question: str, revision: int, think: bool, name: str,
+        self, profile: str, session: str, question: str, revision: int, think: bool, name: str, *, rag_scope=None,
     ) -> tuple[int, dict]:
         store = self.server.store
         conversation = store.load(profile, session) or Conversation()
         last_input = [question, think, name]
+        if rag_scope is not None:
+            last_input.append(rag_scope)
         if conversation.revision != revision:
             if conversation.revision == revision + 1 and conversation.last_input == last_input:
                 return 200, conversation.last_reply
@@ -195,14 +238,18 @@ class ChatHandler(BaseHTTPRequestHandler):
                     if message["role"] in {"user", "assistant"} and not message.get("tool_calls")
                 ]
             start = len(history)
-            answer = run_agent(
-                question,
-                model=name,
-                think=model.think_on if think and model.think_on is not None else model.think_off,
-                history=history,
-                tools_enabled=model.tools,
-                tool_think=model.think_off,
-            )
+            thinking = model.think_on if think and model.think_on is not None else model.think_off
+            rag_result = None
+            if rag_scope is not None:
+                if not self.server.rag:
+                    raise RagError("rag_unavailable", "本机知识库暂不可用，请检查数据库。", 503)
+                answer, rag_result = self.server.rag.answer(profile, question, rag_scope, model=name, think=thinking)
+                history.extend(({"role": "user", "content": question}, {"role": "assistant", "content": answer}))
+            else:
+                answer = run_agent(question, model=name, think=thinking, history=history,
+                                   tools_enabled=model.tools, tool_think=model.think_off)
+        except RagError as error:
+            return error.status, {"code": error.code, "error": str(error)}
         except HTTPError as error:
             if error.code == 404:
                 return 502, {"error": f"Ollama 中找不到模型 {name}。"}
@@ -233,11 +280,13 @@ class ChatHandler(BaseHTTPRequestHandler):
         conversation.last_reply = {
             "answer": answer, "tools": list(tools), "revision": conversation.revision, "model": name,
         }
+        extra = {"rag": rag_result} if rag_result is not None else {}
+        conversation.last_reply.update(extra)
         if revision == 0:
             conversation.title = " ".join(question.split())[:36]
         conversation.entries.extend((
             {"role": "user", "content": question},
-            {"role": "assistant", "content": answer, "tools": list(tools), "model": name},
+            {"role": "assistant", "content": answer, "tools": list(tools), "model": name, **extra},
         ))
         if not store.save(profile, session, revision, conversation):
             return 409, CONFLICT
@@ -249,8 +298,9 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8765, help="本地网页端口。")
     parser.add_argument("--model", default="my-local-assistant", help="本机 Ollama 模型名称。")
     parser.add_argument("--data-dir", type=Path, help="保存本机聊天记录的目录。")
+    parser.add_argument("--embedding-model", default=DEFAULT_EMBED_MODEL, help="知识库使用的本机 Ollama 嵌入模型。")
     args = parser.parse_args()
-    with ChatServer(args.port, args.model, args.data_dir) as server:
+    with ChatServer(args.port, args.model, args.data_dir, embedding_model=args.embedding_model) as server:
         print(f"本地助手已启动 http://127.0.0.1:{server.server_port}/", flush=True)
         try:
             server.serve_forever()
