@@ -53,7 +53,7 @@ if ($Prepare -and $installedNames -notcontains 'qwen3.5:4b' -and $installedNames
 }
 
 try {
-    $running = Invoke-WebRequest "http://127.0.0.1:$Port/rag.js" -UseBasicParsing -TimeoutSec 2
+    $running = Invoke-WebRequest "http://127.0.0.1:$Port/personal.js" -UseBasicParsing -TimeoutSec 2
     if ($running.StatusCode -eq 200) {
         Write-Output "Local assistant is already running at http://127.0.0.1:$Port/"
         return

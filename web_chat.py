@@ -11,6 +11,8 @@ from urllib.error import HTTPError, URLError
 from conversation_store import Conversation, ConversationStore, default_data_dir
 from local_agent import run_agent
 from ollama_models import ModelCatalog, model_tag
+from personal_api import asks_to_remember, maybe_propose, served as serve_personal
+from personal_store import PersonalStore
 from rag_api import scope_from, served as serve_rag
 from rag_service import DEFAULT_EMBED_MODEL, RagService
 from rag_store import RagError
@@ -23,6 +25,8 @@ FILES = {
     "/chat.js": ("chat.js", "text/javascript; charset=utf-8"),
     "/rag.js": ("rag.js", "text/javascript; charset=utf-8"),
     "/rag.css": ("rag.css", "text/css; charset=utf-8"),
+    "/personal.js": ("personal.js", "text/javascript; charset=utf-8"),
+    "/personal.css": ("personal.css", "text/css; charset=utf-8"),
 }
 IDENTIFIER = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 CONVERSATIONS_PATH = "/api/conversations"
@@ -38,11 +42,16 @@ class ChatServer(ThreadingHTTPServer):
         self.store = ConversationStore(directory)
         self.generation = Lock()
         self.rag = None
+        self.personal = None
         super().__init__(("127.0.0.1", port), ChatHandler)
         try:
             self.rag = RagService(directory, embedding_model, model_lock=self.generation)
         except (OSError, sqlite3.Error, ValueError):
             logging.warning("本机知识库初始化失败，原有聊天服务仍可使用。", exc_info=True)
+        try:
+            self.personal = PersonalStore(directory)
+        except (OSError, sqlite3.Error, ValueError):
+            logging.warning("本机记忆和任务初始化失败，原有功能仍可使用。", exc_info=True)
 
     def server_close(self):
         if self.rag:
@@ -88,7 +97,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         if not self.local_request():
             self.send_json(403, {"error": "请从本机浏览器打开聊天页。"})
             return
-        if serve_rag(self, "GET"):
+        if serve_personal(self, "GET") or serve_rag(self, "GET"):
             return
         if self.path in FILES:
             file, content_type = FILES[self.path]
@@ -130,7 +139,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         if not self.local_request():
             self.send_json(403, {"error": "请从本机浏览器打开聊天页。"})
             return
-        if serve_rag(self, "DELETE"):
+        if serve_personal(self, "DELETE") or serve_rag(self, "DELETE"):
             return
         if not self.path.startswith(f"{CONVERSATIONS_PATH}/"):
             self.send_json(404, {"error": "接口不存在。"})
@@ -150,23 +159,23 @@ class ChatHandler(BaseHTTPRequestHandler):
         finally:
             self.server.generation.release()
 
-    def rag_write(self, method: str) -> None:
+    def workspace_write(self, method: str) -> None:
         if not self.local_request():
             self.send_json(403, {"error": "请从本机浏览器打开聊天页。"})
-        elif not serve_rag(self, method):
+        elif not (serve_personal(self, method) or serve_rag(self, method)):
             self.send_json(404, {"error": "接口不存在。"})
 
     def do_PATCH(self) -> None:
-        self.rag_write("PATCH")
+        self.workspace_write("PATCH")
 
     def do_PUT(self) -> None:
-        self.rag_write("PUT")
+        self.workspace_write("PUT")
 
     def do_POST(self) -> None:
         if not self.local_request():
             self.send_json(403, {"error": "请从本机浏览器打开聊天页。"})
             return
-        if serve_rag(self, "POST"):
+        if serve_personal(self, "POST") or serve_rag(self, "POST"):
             return
         if self.path != "/api/chat":
             self.send_json(404, {"error": "接口不存在。"})
@@ -230,24 +239,38 @@ class ChatHandler(BaseHTTPRequestHandler):
             model = self.server.catalog.installed().get(name)
             if model is None:
                 return 400, {"error": "所选模型不在本地聊天模型列表中，请重新选择。"}
-            history = conversation.history
+            saved_history = conversation.history
             if name != conversation.model:
-                history = [
-                    {"role": message["role"], "content": message["content"]}
-                    for message in history
+                saved_history = [
+                    {key: value for key, value in message.items() if key in {"role", "content", "_memory_refs", "_memory_capture"}}
+                    for message in saved_history
                     if message["role"] in {"user", "assistant"} and not message.get("tool_calls")
                 ]
-            start = len(history)
             thinking = model.think_on if think and model.think_on is not None else model.think_off
             rag_result = None
+            selected, dependencies = [], {}
+            memory_capture = rag_scope is None and asks_to_remember(question)
             if rag_scope is not None:
                 if not self.server.rag:
                     raise RagError("rag_unavailable", "本机知识库暂不可用，请检查数据库。", 503)
                 answer, rag_result = self.server.rag.answer(profile, question, rag_scope, model=name, think=thinking)
-                history.extend(({"role": "user", "content": question}, {"role": "assistant", "content": answer}))
+                new_turn = [{"role": "user", "content": question}, {"role": "assistant", "content": answer}]
             else:
-                answer = run_agent(question, model=name, think=thinking, history=history,
-                                   tools_enabled=model.tools, tool_think=model.think_off)
+                if self.server.personal:
+                    history, selected, dependencies = self.server.personal.memory_snapshot(profile, saved_history, question)
+                else:
+                    history = [item for item in saved_history if not item.get("_memory_refs") and not item.get("_memory_capture")]
+                start = len(history)
+                options = {"model": name, "think": thinking, "history": history,
+                           "tools_enabled": model.tools, "tool_think": model.think_off}
+                if selected:
+                    options["memory"] = [{key: item[key] for key in ("title", "category", "content")} for item in selected]
+                if memory_capture:
+                    options["memory_capture"] = True
+                answer = run_agent(question, **options)
+                new_turn = history[start:]
+                if dependencies and not self.server.personal.valid_dependencies(profile, dependencies):
+                    return 409, {"code": "memory_changed", "error": "生成期间记忆已更新，请重新发送。"}
         except RagError as error:
             return error.status, {"code": error.code, "error": str(error)}
         except HTTPError as error:
@@ -261,7 +284,7 @@ class ChatHandler(BaseHTTPRequestHandler):
 
         tools = {
             message["tool_name"]: message["content"]
-            for message in history[start:]
+            for message in new_turn
             if message["role"] == "tool"
         }
         if list(tools) == ["match_job"]:
@@ -270,10 +293,15 @@ class ChatHandler(BaseHTTPRequestHandler):
                 matched = "、".join(report["matched"]) or "无"
                 missing = "、".join(report["missing"]) or "无"
                 answer = f"**已匹配的技能**\n{matched}\n\n**经历中尚未提供证据的技能**\n{missing}"
-                history[-1] = {"role": "assistant", "content": answer}
-        conversation.history = [
-            {key: value for key, value in message.items() if key != "thinking"} for message in history
-        ]
+                new_turn[-1] = {"role": "assistant", "content": answer}
+        for message in new_turn:
+            sanitized = {key: value for key, value in message.items() if key != "thinking"}
+            if dependencies:
+                sanitized["_memory_refs"] = dependencies
+            if memory_capture:
+                sanitized["_memory_capture"] = True
+            saved_history.append(sanitized)
+        conversation.history = saved_history
         conversation.model = name
         conversation.revision += 1
         conversation.last_input = last_input
@@ -281,6 +309,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             "answer": answer, "tools": list(tools), "revision": conversation.revision, "model": name,
         }
         extra = {"rag": rag_result} if rag_result is not None else {}
+        if selected:
+            extra["memory_used"] = [{key: item[key] for key in ("id", "title", "version")} for item in selected]
         conversation.last_reply.update(extra)
         if revision == 0:
             conversation.title = " ".join(question.split())[:36]
@@ -290,7 +320,8 @@ class ChatHandler(BaseHTTPRequestHandler):
         ))
         if not store.save(profile, session, revision, conversation):
             return 409, CONFLICT
-        return 200, conversation.last_reply
+        proposal = maybe_propose(self.server.personal, profile, session, question) if rag_scope is None else None
+        return 200, {**conversation.last_reply, "memory_candidate": proposal} if proposal else conversation.last_reply
 
 
 def main() -> None:

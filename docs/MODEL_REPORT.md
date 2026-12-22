@@ -8,3 +8,5 @@
 | LoRA / QLoRA | 候选为官方 Qwen3.5-4B | 尚未执行。未生成训练日志、适配器或微调对比结果。 |
 
 第一阶段验证的是检索、引用、拒答与文件状态。用量为真实运行环境的小型样本结果。模型资料见 [Qwen3.5-4B](https://huggingface.co/Qwen/Qwen3.5-4B)、[Qwen3 Embedding](https://ollama.com/library/qwen3-embedding) 与 [测试报告](TEST_REPORT.md)。
+
+第二阶段继续使用本机 `qwen3.5:4b`。真实检查覆盖候选未确认时不注入、经确认后注入、内容更新及停用后排除旧上下文。实际调用见 `evals/personal_live.py`。此阶段使用推理上下文，微调仍未执行。

@@ -91,10 +91,10 @@ function initializeTheme() {
   }
 }
 
-function selectConversation(conversation) {
+function selectConversation(conversation, { closeNavigation = true } = {}) {
   active = conversation;
   window.knowledgeUI?.closeSources();
-  setMobileSidebar(false);
+  if (closeNavigation) setMobileSidebar(false);
   render();
   if (!conversation.loaded && !conversation.loading) loadConversation(conversation);
 }
@@ -160,7 +160,7 @@ async function restoreHistory() {
     conversations.push(...saved);
     if (saved.length && active === initial && !initial.revision && !initial.pending && !initial.draft) {
       conversations.splice(conversations.indexOf(initial), 1);
-      selectConversation(saved[0]);
+      selectConversation(saved[0], { closeNavigation: false });
     } else {
       renderThreads();
     }
@@ -220,13 +220,20 @@ function messageMeta(user, model) {
   return meta;
 }
 
-function messageNode(entry) {
+function messageNode(entry, index) {
   const user = entry.role === 'user';
   const article = element('article', `message ${user ? 'message-user' : 'message-assistant'}`);
   const body = element('div', 'message-body');
   article.append(messageMeta(user, entry.model), body);
   if (user) {
     body.textContent = entry.content;
+    if (Number.isInteger(index) && window.personalUI && entry.content.length <= 650) {
+      const save = element('button', 'copy-button memory-candidate-button', '存为记忆候选');
+      save.type = 'button';
+      const source = { id: active.id, revision: active.revision, index };
+      save.addEventListener('click', () => window.personalUI.candidateFromChat(source));
+      article.append(save);
+    }
   } else {
     if (entry.rag && window.knowledgeUI) {
       window.knowledgeUI.renderAnswer(body, entry);
@@ -243,6 +250,22 @@ function messageNode(entry) {
       }
     }
     const actions = element('div', 'message-actions');
+    if (entry.memory_used?.length && window.personalUI) {
+      const link = element('button', 'copy-button', `记忆参考 · ${entry.memory_used.length} 条`);
+      link.type = 'button';
+      link.title = entry.memory_used.map(item => item.title).join('、');
+      link.addEventListener('click', () => window.workspaceNavigation.select('memory'));
+      actions.append(link);
+    }
+    if (entry.memory_candidate && window.personalUI) {
+      const label = { candidate: '记忆候选待确认', duplicate: '相同记忆已存在', blocked: '疑似敏感内容，未保存记忆' }[entry.memory_candidate];
+      if (label) {
+        const proposal = element('button', 'copy-button', label);
+        proposal.type = 'button';
+        proposal.addEventListener('click', () => window.workspaceNavigation.select('memory'));
+        actions.append(proposal);
+      }
+    }
     if (entry.rag && window.knowledgeUI) {
       const sources = element('button', 'copy-button', '引用与检索结果');
       sources.type = 'button';
@@ -413,7 +436,8 @@ async function sendMessage(event) {
     if (!response.ok) throw new Error(result.error);
     conversation.entries.push(
       { role: 'user', content: question },
-      { role: 'assistant', content: result.answer, tools: result.tools, model: result.model ?? model.name, rag: result.rag },
+      { role: 'assistant', content: result.answer, tools: result.tools, model: result.model ?? model.name, rag: result.rag,
+        memory_used: result.memory_used, memory_candidate: result.memory_candidate },
     );
     conversation.revision = result.revision;
     if (conversation.revision === 1) conversation.title = question.replace(/\s+/g, ' ').slice(0, 36);

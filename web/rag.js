@@ -7,7 +7,7 @@
   const dialog = document.querySelector('#rag-modal');
   const scopeButton = document.querySelector('#rag-scope');
   const buttons = [...document.querySelectorAll('[data-workspace]')];
-  const labels = { chat: '对话', libraries: '知识库', documents: '文档与索引' };
+  const labels = { chat: '对话', libraries: '知识库', documents: '文档与索引', memory: '长期记忆', tasks: '任务管理' };
   const stateLabels = { queued: '等待处理', parsing: '正在解析', embedding: '正在向量化', ready: '已索引', failed: '处理失败' };
   const modeLabels = { keyword: '关键词检索', vector: '向量检索', hybrid: '混合检索' };
   let page = 'chat';
@@ -89,7 +89,7 @@
     } finally {
       if (seq === syncRequest) {
         busy = false;
-        if (page !== 'chat') render();
+        if (page === 'libraries' || page === 'documents') render();
       }
     }
   }
@@ -100,7 +100,10 @@
     indexState = '';
     notice = '';
     chat.hidden = page !== 'chat';
-    manager.hidden = page === 'chat';
+    const managesKnowledge = page === 'libraries' || page === 'documents';
+    const managesPersonal = page === 'memory' || page === 'tasks';
+    manager.hidden = !managesKnowledge;
+    document.querySelector('#personal-workspace').hidden = !managesPersonal;
     document.querySelector('#chat-sidebar').hidden = page !== 'chat';
     const history = document.querySelector('#history-actions');
     history.classList.toggle('rag-on-management', page !== 'chat');
@@ -113,7 +116,8 @@
       else node.removeAttribute('aria-current');
     }
     setMobileSidebar(false);
-    if (page !== 'chat') load(true);
+    if (managesKnowledge) load(true);
+    if (managesPersonal) window.personalUI?.open(page);
   }
 
   function textField(label, name, value = '', max = 240, required = false) {
@@ -561,4 +565,5 @@
         && documents.some(item => ['queued', 'parsing', 'embedding'].includes(item.state))) load();
   }, 1600);
   window.knowledgeUI = { scope: () => ragScope, closeSources, showSources, renderAnswer };
+  window.workspaceNavigation = { select: switchPage };
 })();

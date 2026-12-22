@@ -1,0 +1,51 @@
+.personal-workspace { overflow-y: auto; }
+.personal-setting { display: flex; justify-content: space-between; align-items: center; gap: 9px; padding: 11px 13px; margin-bottom: 14px; }
+.personal-setting strong { font-size: 14px; }
+.personal-toggle { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 4px; border: 0; border-radius: 7px; color: var(--muted); background: transparent; font-size: 12px; }
+.personal-toggle span { position: relative; display: block; width: 32px; height: 18px; border-radius: 15px; background: var(--strong-line); }
+.personal-toggle span::before { content: ""; position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; background: var(--paper); border-radius: 50%; }
+.personal-toggle[aria-checked="true"] span { background: var(--accent); }
+.personal-toggle[aria-checked="true"] span::before { left: 17px; background: var(--on-accent); }
+.personal-totals { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; margin-bottom: 14px; }
+.personal-total { justify-content: space-between; min-height: 53px; font-weight: 600; }
+.personal-total strong { margin-left: 4px; font-size: 19px; line-height: 1; }
+.personal-total[data-total="failed"] strong { color: var(--danger); }
+.personal-total[data-total="done"] strong { color: var(--success); }
+.personal-total[aria-pressed="true"] { background: var(--tint); border-color: var(--focus); }
+.personal-split { display: grid; gap: 12px; align-items: start; min-width: 0; }
+.personal-split:has(.personal-detail:not([hidden])) { grid-template-columns: minmax(0,1fr) minmax(256px,310px); }
+.personal-tabs { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; padding: 0 11px 8px; }
+.personal-tab { background: transparent; border: 0; border-radius: 6px; padding: 5px 8px; cursor: pointer; font-size: 12px; color: var(--muted); }
+.personal-tab:hover { background: var(--hover); }
+.personal-tab[aria-pressed="true"] { color: var(--accent); background: var(--tint); font-weight: 680; }
+.personal-row-title { border: 0; background: transparent; color: var(--ink); text-align: left; padding: 1px 0; font-weight: 670; font-size: 13px; overflow-wrap: anywhere; }
+.personal-row-title:hover { color: var(--accent); text-decoration: underline; }
+.personal-row-note { display: block; margin-top: 2px; }
+.personal-detail { display: block; }
+.personal-detail h3 { margin: 5px 0 3px; font-size: 16px; overflow-wrap: anywhere; }
+.personal-detail .rag-facts { margin-top: 8px; }
+.personal-detail .rag-alert, .personal-detail .rag-notice { margin: 8px 0; }
+.personal-detail-top { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 5px; margin-bottom: 4px; }
+.personal-quote { margin: 8px 0; padding: 8px 9px; background: var(--panel); border-radius: 7px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.65; }
+.personal-badge[data-state="active"], .personal-badge[data-state="done"] { color: var(--success); background: var(--success-halo); }
+.personal-badge[data-state="candidate"], .personal-badge[data-state="high"] { color: var(--career-ink); background: var(--career); }
+.personal-badge[data-state="running"] { color: var(--accent); background: var(--tint); }
+.personal-detail-actions { border-top: 1px solid var(--line); margin-top: 9px; padding-top: 9px; }
+.personal-section-label { font-size: 13px; margin: 11px 0 4px; font-weight: 680; }
+.personal-steps, .personal-events { list-style: none; padding: 0; margin: 0; display: grid; gap: 5px; }
+.personal-steps li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px; align-items: center; padding: 4px 6px; background: var(--panel); border-radius: 6px; font-size: 12px; overflow-wrap: anywhere; }
+.personal-step-button { min-height: 26px; padding: 3px 5px; font-size: 11px; }
+.personal-step-button[aria-pressed="true"] { color: var(--accent); background: var(--tint); }
+.personal-events { max-height: 236px; overflow-y: auto; }
+.personal-events li { border-left: 2px solid var(--line); padding-left: 7px; font-size: 12px; overflow-wrap: anywhere; }
+.personal-events small { display: block; color: var(--muted); margin-bottom: 1px; }
+#personal-modal textarea { min-height: 65px; resize: vertical; width: 100%; }
+.memory-candidate-button { align-self: flex-end; }
+@media (max-width: 1140px) {
+  .personal-split:has(.personal-detail:not([hidden])) { grid-template-columns: minmax(0, 1fr) minmax(214px, 250px); }
+}
+@media (max-width: 850px) {
+  .personal-split:has(.personal-detail:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
+  .personal-total { min-height: 42px; padding: 5px 7px; font-size: 12px; }
+  .personal-total strong { font-size: 16px; }
+}

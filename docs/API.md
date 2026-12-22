@@ -40,3 +40,23 @@
 索引状态为 `queued → parsing → embedding → ready`，任一步骤失败会记录 `failed` 和可读错误。返回的 `done`、`total`、`reused` 是该文档的实际片段计数。向量模型变更后可重新索引，或暂时切换关键词检索。
 
 错误对象包含面向用户的 `error` 和稳定的 `code`。常见状态为参数 400、不可见 404、状态或版本冲突 409、超限 413、格式 415、本机模型繁忙 429、数据库或模型暂不可用 503。
+
+## 第二阶段 · 记忆与任务
+
+以下相对路径以 `/api/v1/personal/` 开始，继续使用原有 `X-Local-Profile` 及同源校验。所有新增写接口只写入 `assistant_state.sqlite3`。
+
+| 请求 | 载荷和返回 |
+| --- | --- |
+| `GET memories` | 返回 `settings`、`memories`。条目带 `version`、`state`、`usable`、来源、到期日。 |
+| `POST memories` | `title`、`content`、`category`、可选 `expires`（本机日期）。201 返回 `memory`。 |
+| `PATCH memories/{id}` | 传 `version` 和要修改的字段。将 `state` 传为 `active` 可确认候选或启用条目。`disabled` 为停用。 |
+| `DELETE memories/{id}?version=1` | 版本一致时移除条目，返回 `deleted`。 |
+| `PATCH memory-settings` | `{"enabled":false,"revision":0}`，返回更新后的开关和修订号。 |
+| `POST memory-candidates` | 对话来源传 `source:"chat"`、会话 ID `id`、用户消息 `index`、`revision` 和可选 `category`。任务来源传 `source:"task"`、`id`、`version`。服务端校验归属和来源状态，201 返回候选。 |
+| `GET tasks`、`GET tasks/{id}` | 返回按优先级与截止时间排序的任务。单任务详情附处理事件。 |
+| `POST tasks`、`PATCH tasks/{id}` | `title`、`description`、`priority`、`due` 和 `steps` 字符串列表。编辑须带 `version` 并保留同名已完成步骤。 |
+| `POST tasks/{id}/actions` | 一律传 `version`。动作 `start`、`step`（另传 `step_id`、布尔 `done`）、`complete`、`fail`（另传 `reason`）、`recover`。返回含事件的最新任务。 |
+
+普通聊天可选返回 `memory_used`，它列出供模型参考的记忆 ID、名称及版本。以「请记住：」开头的普通聊天请求在成功保存回复后可产生 `memory_candidate` 状态，包含待确认、重复或被敏感规则拦截。`rag` 请求不注入长期记忆。
+
+过期条目由本机日期计算。任务 `due` 使用本机时间 `YYYY-MM-DDTHH:MM`。常见错误包括越权或不存在 404、版本冲突和非法任务流转 409、疑似敏感记忆 422。

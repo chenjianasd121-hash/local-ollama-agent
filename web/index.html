@@ -7,8 +7,10 @@
   <title>本地助手</title>
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/rag.css">
+  <link rel="stylesheet" href="/personal.css">
   <script src="/chat.js" defer></script>
   <script src="/rag.js" defer></script>
+  <script src="/personal.js" defer></script>
 </head>
 <body>
   <div class="shell" id="shell">
@@ -21,6 +23,8 @@
         <button type="button" data-workspace="chat" aria-current="page">对话</button>
         <button type="button" data-workspace="libraries">知识库</button>
         <button type="button" data-workspace="documents">文档与索引</button>
+        <button type="button" data-workspace="memory">长期记忆</button>
+        <button type="button" data-workspace="tasks">任务管理</button>
       </nav>
       <div id="chat-sidebar">
       <button class="new-button" id="new-chat" type="button"><span class="icon icon-plus" aria-hidden="true"></span>新建对话</button>
@@ -93,8 +97,10 @@
       <aside class="rag-sources" id="rag-sources" aria-label="引用与检索结果" hidden></aside>
       </div>
       <section class="rag-workspace" id="rag-workspace" aria-label="知识库工作区" hidden></section>
+      <section class="rag-workspace personal-workspace" id="personal-workspace" aria-label="个人工作区" hidden></section>
     </main>
   </div>
   <dialog class="rag-modal" id="rag-modal" aria-labelledby="rag-modal-title"></dialog>
+  <dialog class="rag-modal" id="personal-modal" aria-labelledby="personal-modal-title"></dialog>
 </body>
 </html>
