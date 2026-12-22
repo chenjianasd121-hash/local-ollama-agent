@@ -1,10 +1,35 @@
 import json
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 
 DEFAULT_MODEL = "qwen3.5:4b"
 OLLAMA_URL = "http://127.0.0.1:11434"
+ACTIVE_USAGE = ContextVar("active_chat_usage", default=None)
+
+
+@dataclass
+class ChatUsage:
+    calls: int = 0
+    measured: int = 0
+    total: int = 0
+
+    @property
+    def tokens(self):
+        return self.total if self.calls and self.calls == self.measured else None
+
+
+@contextmanager
+def capture_chat_usage():
+    usage = ChatUsage()
+    scope = ACTIVE_USAGE.set(usage)
+    try:
+        yield usage
+    finally:
+        ACTIVE_USAGE.reset(scope)
 
 
 def request_ollama(path: str, payload: dict | None = None, *, timeout: float = 120) -> dict:
@@ -38,7 +63,16 @@ def send_chat(
     if tools is not None:
         payload["tools"] = tools
 
-    return request_ollama("/api/chat", payload, timeout=timeout)["message"]
+    usage = ACTIVE_USAGE.get()
+    if usage is not None:
+        usage.calls += 1
+    response = request_ollama("/api/chat", payload, timeout=timeout)
+    if usage is not None:
+        counts = [response.get(field) for field in ("prompt_eval_count", "eval_count")]
+        if all(type(count) is int and count >= 0 for count in counts):
+            usage.total += sum(counts)
+            usage.measured += 1
+    return response["message"]
 
 
 def ask_ollama(

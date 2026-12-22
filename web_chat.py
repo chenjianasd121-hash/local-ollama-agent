@@ -9,6 +9,9 @@ from threading import Lock
 from urllib.error import HTTPError, URLError
 
 from agent_tools import ToolRun, ToolStore
+from automation import AutomationService
+from automation_api import served as serve_automation
+from chat_ollama import capture_chat_usage
 from conversation_store import Conversation, ConversationStore, default_data_dir
 from local_agent import execute_tool, run_agent
 from ollama_models import ModelCatalog, model_tag
@@ -31,6 +34,8 @@ FILES = {
     "/personal.css": ("personal.css", "text/css; charset=utf-8"),
     "/tools.js": ("tools.js", "text/javascript; charset=utf-8"),
     "/tools.css": ("tools.css", "text/css; charset=utf-8"),
+    "/automation.js": ("automation.js", "text/javascript; charset=utf-8"),
+    "/automation.css": ("automation.css", "text/css; charset=utf-8"),
 }
 IDENTIFIER = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 CONVERSATIONS_PATH = "/api/conversations"
@@ -48,6 +53,7 @@ class ChatServer(ThreadingHTTPServer):
         self.rag = None
         self.personal = None
         self.tools = None
+        self.automation = None
         super().__init__(("127.0.0.1", port), ChatHandler)
         try:
             self.rag = RagService(directory, embedding_model, model_lock=self.generation)
@@ -62,8 +68,14 @@ class ChatServer(ThreadingHTTPServer):
                 self.tools = ToolStore(self.personal)
             except (OSError, sqlite3.Error, ValueError):
                 logging.warning("本机工具设置和审批初始化失败。", exc_info=True)
+        try:
+            self.automation = AutomationService(directory, self.tools)
+        except (OSError, sqlite3.Error, ValueError):
+            logging.warning("本机自动化初始化失败，原有工作区仍可使用。", exc_info=True)
 
     def server_close(self):
+        if self.automation:
+            self.automation.close()
         if self.rag:
             self.rag.close()
         super().server_close()
@@ -107,7 +119,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         if not self.local_request():
             self.send_json(403, {"error": "请从本机浏览器打开聊天页。"})
             return
-        if serve_tools(self, "GET") or serve_personal(self, "GET") or serve_rag(self, "GET"):
+        if serve_automation(self, "GET") or serve_tools(self, "GET") or serve_personal(self, "GET") or serve_rag(self, "GET"):
             return
         if self.path in FILES:
             file, content_type = FILES[self.path]
@@ -172,7 +184,7 @@ class ChatHandler(BaseHTTPRequestHandler):
     def workspace_write(self, method: str) -> None:
         if not self.local_request():
             self.send_json(403, {"error": "请从本机浏览器打开聊天页。"})
-        elif not (serve_tools(self, method) or serve_personal(self, method) or serve_rag(self, method)):
+        elif not (serve_automation(self, method) or serve_tools(self, method) or serve_personal(self, method) or serve_rag(self, method)):
             self.send_json(404, {"error": "接口不存在。"})
 
     def do_PATCH(self) -> None:
@@ -185,7 +197,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         if not self.local_request():
             self.send_json(403, {"error": "请从本机浏览器打开聊天页。"})
             return
-        if serve_tools(self, "POST") or serve_personal(self, "POST") or serve_rag(self, "POST"):
+        if serve_automation(self, "POST") or serve_tools(self, "POST") or serve_personal(self, "POST") or serve_rag(self, "POST"):
             return
         if self.path != "/api/chat":
             self.send_json(404, {"error": "接口不存在。"})
@@ -232,6 +244,17 @@ class ChatHandler(BaseHTTPRequestHandler):
         finally:
             self.server.generation.release()
         self.send_json(status, reply)
+
+    def log_tool_run(self, profile, run, usage, *, approval_id=None, failed=False):
+        if not self.server.automation or run is None or not run.audit:
+            return
+        try:
+            self.server.automation.store.agent_log(
+                profile, started=run.started, steps=run.audit, calls=usage.calls, tokens=usage.tokens,
+                approval_id=approval_id, failed=failed,
+            )
+        except sqlite3.Error:
+            logging.warning("对话工具日志暂不可写。", exc_info=True)
 
     def answer(
         self, profile: str, session: str, question: str, revision: int, think: bool, name: str, *, rag_scope=None,
@@ -285,7 +308,12 @@ class ChatHandler(BaseHTTPRequestHandler):
                     options["memory"] = [{key: item[key] for key in ("title", "category", "content")} for item in selected]
                 if memory_capture:
                     options["memory_capture"] = True
-                answer = run_agent(question, **options)
+                with capture_chat_usage() as usage:
+                    try:
+                        answer = run_agent(question, **options)
+                    except (OSError, ValueError):
+                        self.log_tool_run(profile, tool_run, usage, failed=True)
+                        raise
                 new_turn = history[start:]
                 if dependencies and not self.server.personal.valid_dependencies(profile, dependencies):
                     return 409, {"code": "memory_changed", "error": "生成期间记忆已更新，请重新发送。"}
@@ -350,6 +378,8 @@ class ChatHandler(BaseHTTPRequestHandler):
         ))
         if not store.save(profile, session, revision, conversation):
             return 409, CONFLICT
+        if tool_run is not None:
+            self.log_tool_run(profile, tool_run, usage, approval_id=approval_id)
         proposal = maybe_propose(self.server.personal, profile, session, question) if rag_scope is None else None
         return 200, {**conversation.last_reply, "memory_candidate": proposal} if proposal else conversation.last_reply
 

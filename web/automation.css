@@ -1,0 +1,84 @@
+.automation-workspace .rag-heading .auto-actions { flex-shrink: 0; }
+.automation-workspace .rag-panel h2 { font-size: 15px; margin: 0; }
+.automation-workspace .rag-detail h3 { font-size: 18px; margin: 0; overflow-wrap: anywhere; }
+.automation-workspace .rag-detail h4 { margin: 7px 0 0; font-size: 14px; }
+.auto-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; min-width: 0; }
+.auto-between, .auto-overview { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.auto-next { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px; margin-bottom: 15px; }
+.auto-next-main { display: flex; gap: 10px; align-items: center; min-width: 0; overflow-wrap: anywhere; }
+.auto-calendar { display: grid; place-content: center; justify-items: center; background: var(--tint); color: var(--accent);
+  border-radius: 8px; width: 43px; height: 47px; flex: none; }
+.auto-calendar strong { font-size: 22px; line-height: 1.15; }
+.auto-calendar small { font-size: 10px; }
+.auto-time { display: grid; text-align: right; margin-right: 3px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.auto-next h2 { line-height: 1.55; }
+.auto-next p, .auto-history p { margin: 0; }
+.auto-split { display: grid; grid-template-columns: minmax(0,1fr); align-items: start; gap: 13px; }
+.auto-split.auto-has-detail { grid-template-columns: minmax(0,1fr) minmax(270px, 360px); }
+.auto-split.auto-log-split.auto-has-detail { grid-template-columns: minmax(0,1fr) minmax(280px, 370px); }
+.auto-tabs { padding-inline: 12px; }
+.auto-table td { vertical-align: middle; }
+.auto-table td small { display: block; margin-top: 3px; font-size: 11px; }
+.auto-table .auto-short-time, .auto-log-table .auto-optional { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.auto-table tr.rag-selected td:first-child { box-shadow: inset 2px 0 var(--accent); }
+.auto-job-name { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.auto-job-icon { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: 7px;
+  background: var(--tint); color: var(--accent); font-weight: 700; }
+.auto-caption { color: var(--muted); font-size: 12px; padding: 8px 12px; margin: 0; border-top: 1px solid var(--line); }
+.auto-badge { white-space: nowrap; }
+.auto-badge[data-state="active"], .auto-badge[data-state="done"] { background: var(--success-halo); color: var(--success); }
+.auto-badge[data-state="failed"] { background: var(--danger-tint); color: var(--danger); }
+.auto-badge[data-state="waiting"], .auto-badge[data-state="paused"], .auto-badge[data-state="queued"] { background: var(--career); color: var(--career-ink); }
+.auto-badge[data-state="running"] { background: var(--tint); color: var(--accent); }
+.auto-detail { min-width: 0; }
+.auto-detail-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.auto-detail .rag-facts dd { overflow-wrap: anywhere; }
+.auto-tool-input, .auto-result { display: grid; gap: 3px; padding: 9px; background: var(--panel); border-radius: 7px; overflow-wrap: anywhere; }
+.auto-tool-input span { font-size: 12px; color: var(--muted); }
+.auto-policy { display: flex; align-items: center; gap: 7px; }
+.auto-detail-actions, .auto-history { border-top: 1px solid var(--line); padding-top: 9px; }
+.auto-detail-actions:empty { display: none; }
+.auto-history strong { display: block; font-size: 13px; margin-bottom: 3px; }
+.auto-overview { margin-bottom: 8px; }
+.auto-scope { margin-bottom: 8px; color: var(--muted); font-size: 13px; }
+.auto-metrics { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 9px; margin-bottom: 15px; }
+.auto-metric { display: grid; gap: 4px; padding: 11px 13px; font-size: 13px; color: var(--muted); text-align: left; }
+.auto-metric strong { font-size: 23px; line-height: 1.15; color: var(--ink); font-variant-numeric: tabular-nums; }
+.auto-metric small { font-size: 11px; }
+.auto-metric.success strong { color: var(--success); }
+.auto-metric.failure strong { color: var(--danger); }
+.auto-metric.failure:hover, .auto-metric.failure[aria-pressed="true"] { border-color: var(--accent); }
+.auto-timeline { list-style: none; margin: 0; padding: 0; }
+.auto-timeline li { position: relative; border-left: 1px solid var(--line); padding: 4px 0 9px 12px; margin-left: 5px; font-size: 12px; }
+.auto-timeline li::before { content: ""; position: absolute; left: -4px; top: 10px; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.auto-timeline li[data-state="done"]::before { background: var(--success); }
+.auto-timeline li[data-state="failed"]::before { background: var(--danger); }
+.auto-timeline li[data-state="running"]::before { background: var(--accent); }
+.auto-timeline p { margin: 2px 0; overflow-wrap: anywhere; }
+.auto-event-data summary { cursor: pointer; color: var(--accent); }
+.automation-modal { width: min(560px,calc(100vw - 24px)); }
+.automation-modal [hidden] { display: none; }
+.auto-form { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px 12px; }
+.auto-form .rag-input { width: 100%; min-width: 0; }
+.auto-wide, .auto-form .rag-field:first-child { grid-column: 1 / -1; }
+.auto-modal-footer { justify-content: flex-end; padding-top: 10px; }
+.auto-rules { color: var(--muted); padding-inline-start: 20px; }
+.auto-rules li + li { margin-top: 7px; }
+@media (max-width: 1150px) {
+  .auto-split.auto-has-detail, .auto-split.auto-log-split.auto-has-detail { grid-template-columns: minmax(0,1fr) minmax(245px,285px); }
+  .auto-log-table .auto-optional { display: none; }
+}
+@media (max-width: 900px) {
+  .auto-split.auto-has-detail, .auto-split.auto-log-split.auto-has-detail { grid-template-columns: minmax(0,1fr); }
+}
+@media (max-width: 540px) {
+  .automation-workspace .rag-heading .auto-actions { justify-content: flex-end; max-width: 118px; }
+  .auto-calendar { width: 30px; height: 36px; }
+  .auto-calendar strong { font-size: 17px; }
+  .auto-next { padding: 9px; }
+  .auto-next .auto-actions { justify-content: flex-end; }
+  .auto-job-icon { display: none; }
+  .auto-table td, .auto-table th { padding-inline: 6px; }
+  .auto-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .auto-form { grid-template-columns: minmax(0,1fr); }
+}

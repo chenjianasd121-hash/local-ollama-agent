@@ -74,3 +74,22 @@
 | `POST /api/tools/approvals/{id}/decision` | `{"decision":"approve"}` 或 `{"decision":"reject"}`。返回 `approval`。重复发送已成功的同一决策会返回原回执。 |
 
 普通 `POST /api/chat` 以及会话里的助手历史条目可返回 `tool_trace`，记录工具名、用户可读摘要和 `returned`、`failed` 或 `pending` 状态。产生审批时追加 `approval_id`。审批参数包括 `title`、`description`、`priority`、`due` 和 `steps`。审批请求体只接受决策，任务数据来自已保存的审批。过期、拒绝、工具版本变动或来源对话被移除会阻止写入。
+
+## 第四阶段 · 自动化与执行日志
+
+下列路径以 `/api/automation/` 开头。请求携带工作区的 `X-Local-Profile`，写请求使用 JSON。时间戳用 Unix 秒，耗时用毫秒。
+
+| 请求 | 主要字段 |
+| --- | --- |
+| `GET plans` | 返回当前工作区的计划、可选工具、执行器状态和服务时间。 |
+| `POST plans`、`PATCH plans/{id}` | 保存计划。修改需要当前 `revision`。 |
+| `POST plans/{id}/state` | 传 `action`（`pause`、`resume` 或 `cancel`）和当前 `revision`。 |
+| `POST plans/{id}/run` | 传 `request_id` UUID，创建手动运行。同一请求重试取得原记录。 |
+| `GET runs?range=7&plan={id}` | 按范围与可选计划查询运行与指标。范围为 `today`、`7` 或 `all`。列表最多返回 200 条最近运行，概览统计该范围内所有记录。 |
+| `GET runs/{id}` | 获得运行详情、结果、步骤和耗时。批准记录可通过 `approval_id` 打开。 |
+| `POST runs/{id}/retry` | 传 `request_id` UUID。根据原失败运行输入入队，并返回新的运行。 |
+| `POST runs/{id}/cancel` | 请求体为 `{}`。排队中的运行立即取消，运行中的任务显示取消请求，待当前步骤退出后记录最终状态。 |
+
+计划参数包括 `name`、`tool`（`calculate`、`search_notes`、`weather`）、`content`、`frequency`（`once`、`daily`、`weekly`）、`time`（`HH:MM`）、`zone`（`Asia/Shanghai` 或 `UTC`）、`missed`（`once` 或 `skip`）和 `retries`（0 或 1）。单次含 `date`（`YYYY-MM-DD`），每周按 `weekday` 指定 0 到 6，0 为星期日。
+
+运行区分计划触发、恢复补跑、手动触发、重试和对话调用。执行状态由服务器给出。查询详情时，已批准、拒绝或过期的对话审批会同步到对应运行日志。

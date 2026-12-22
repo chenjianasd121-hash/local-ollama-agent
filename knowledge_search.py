@@ -19,7 +19,7 @@ def keywords(text: str) -> set[str]:
     return words
 
 
-def search_notes(query: str) -> dict[str, list[dict[str, str]]]:
+def search_notes(query: str, *, file_limit: int | None = None, byte_limit: int | None = None) -> dict[str, list[dict[str, str]]]:
     query_words = keywords(query)
     if not query_words or not KNOWLEDGE_DIR.is_dir():
         return {"results": []}
@@ -29,10 +29,21 @@ def search_notes(query: str) -> dict[str, list[dict[str, str]]]:
         single_matches = query_words
 
     hits = []
+    scanned = 0
     for path in sorted(KNOWLEDGE_DIR.iterdir()):
         if path.suffix.lower() not in {".md", ".txt"} or path.is_symlink() or not path.is_file():
             continue
-        text = path.read_text(encoding="utf-8-sig")
+        if file_limit is not None and scanned >= file_limit:
+            break
+        scanned += 1
+        if byte_limit is None:
+            text = path.read_text(encoding="utf-8-sig")
+        else:
+            with path.open("rb") as note:
+                data = note.read(byte_limit + 1)
+            if len(data) > byte_limit:
+                continue
+            text = data.decode("utf-8-sig")
         filename_words = keywords(path.stem)
         for paragraph in re.split(r"\n[ \t]*\n", text):
             paragraph = paragraph.strip()

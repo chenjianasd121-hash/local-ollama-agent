@@ -266,6 +266,8 @@ class ToolRun:
     def __init__(self, store, profile, question, legacy):
         self.store, self.profile, self.question, self.legacy = store, profile, question, legacy
         self.trace = []
+        self.audit = []
+        self.started = time()
         self.task = None
         self.deadline = monotonic() + RUN_SECONDS
         self.allowed = {tool["name"] for tool in store.list_tools(profile) if tool["enabled"] and tool["configured"]}
@@ -289,6 +291,7 @@ class ToolRun:
         return self.deadline - monotonic()
 
     def call(self, name, arguments, *, model, think):
+        started = monotonic()
         try:
             result = self.dispatch(name, arguments, model=model, think=think)
         except (ToolInputError, ToolExecutionError, PersonalError) as error:
@@ -299,6 +302,11 @@ class ToolRun:
             status = "pending" if result.get("pending") else "failed" if "error" in result else "returned"
             self.trace.append({"name": name, "label": TOOLS[name]["label"], "status": status,
                                "summary": brief(name, result)})
+        status = "waiting" if result.get("pending") else "failed" if "error" in result else "done"
+        self.audit.append({"at": time(), "name": TOOLS[name]["label"] if name in TOOLS else "未登记的工具",
+                           "status": status, "duration_ms": round((monotonic() - started) * 1000),
+                           "detail": {"waiting": "等待用户审批写入。", "failed": "工具未取得结果，详情可在原会话查看。",
+                                      "done": "工具已返回结果。输入和正文保留在原会话。"}[status]})
         return result
 
     def dispatch(self, name, arguments, *, model, think):
