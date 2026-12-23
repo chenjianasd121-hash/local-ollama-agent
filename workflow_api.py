@@ -77,7 +77,20 @@ def dispatch(handler, service, profile, parts, method):
         service.changed.set()
         return (202 if created else 200), {"workflow": result}
     if len(parts) == 1 and method == "GET":
-        return 200, {"workflow": service.store.get(profile, identifier(parts[0]))}
+        ident = identifier(parts[0])
+        session = service.store.pending_chat_session(profile, ident)
+        if session:
+            conversation = handler.server.store.load(profile, session)
+            if conversation is None or not any(item.get("workflow_id") == ident for item in conversation.entries):
+                raise missing()
+            service.store.activate_chat(profile, ident)
+            service.changed.set()
+        return 200, {"workflow": service.store.get(profile, ident)}
+    if len(parts) == 2 and parts[1] == "evidence" and method == "POST":
+        choice = identifier(read_json(handler, {"choice_id"}, {"choice_id"})["choice_id"])
+        result = service.store.choose_evidence(profile, identifier(parts[0]), choice)
+        service.changed.set()
+        return 200, {"workflow": result}
     if len(parts) == 2 and parts[1] == "actions" and method == "POST":
         value = read_json(handler, {"action"}, {"action"})["action"]
         if not isinstance(value, str) or value not in {"pause", "cancel", "resume"}:

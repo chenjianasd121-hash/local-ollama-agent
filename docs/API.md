@@ -1,5 +1,13 @@
 # 本地知识库 API
 
+## 对话里的知识报告与公开资料搜索
+
+在 `POST /api/chat` 中使用 `route: "auto"`，通过 `rag.library_id` 或问题里的库名指定知识库。支持「查证问题 → 乘以 4 或算出 4 小时总量 → 生成 PDF 和 Word」这一类明确的一次乘法请求。返回的 `workflow_id` 会随助理消息持久化。客户端可查询 `GET /api/workflows/{id}`，其中 `output.retrieve.quantity` 给出数值、单位、计量周期及原文，`output.calculate.display` 给出完整式子。两种成品沿用工作流下载接口。
+
+状态为 `waiting_input` 时，`output.conflict.choices` 列出需确认的来源。向 `POST /api/workflows/{id}/evidence` 发送 `{"choice_id":"<id>"}` 继续执行。同一工作区重复确认同一选择沿用现有结果。
+
+`web_search` 复用 `POST /api/tools/web_search/configure` 与 `PATCH /api/tools/web_search`，需要确认联网范围并启用。明确发送「联网搜索：关键词」的对话可返回 `web_sources`，包含 `title`、`snippet`、`url`。本机时间工具标识为 `local_time`。
+
 ## 工作流、流式聊天、MCP 与 Skills
 
 以下接口使用本机回环服务和 `X-Local-Profile`。普通聊天可在 `POST /api/chat` 中指定 `route: "chat"` 和本机 `fallback_model`。首选模型不可用时回退一次，成功回复记录实际模型及降级原因。附件仍受所选模型的视觉能力限制。
@@ -60,7 +68,7 @@
 }
 ```
 
-回答增加 `route.kind`、`route.reason` 和适用时的 `route.scope`。知识引用沿用 `rag.citations` 与 `rag.candidates`，通过 `GET /api/v1/chunks/{id}` 取当前可见原文。混合请求此阶段仅返回查证结果，工具任务另起一轮执行。
+回答增加 `route.kind`、`route.reason` 和适用时的 `route.scope`。知识引用沿用 `rag.citations` 与 `rag.candidates`，通过 `GET /api/v1/chunks/{id}` 取当前可见原文。受支持的知识报告类混合请求返回 `workflow_id`，其余混合请求继续返回查证结果。
 
 聊天、`POST /api/v1/search` 和审批决定响应提供 `X-Trace-Id`。已保存的聊天回复含首次执行的 `trace_id`。幂等重发时回复不变，本次响应头对应一条 `replay: true` 的新记录。相同工作区可用 `GET /api/traces/{id}` 取状态、耗时、事件、实际 Token 和审批关联。计数不可用时保持 `null`。跨工作区、过期或不存在的记录返回 404。
 

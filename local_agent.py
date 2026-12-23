@@ -105,6 +105,22 @@ def run_agent(
     if image:
         user_message["images"] = [image]
     messages.append(user_message)
+    direct = tool_run.direct_request() if tool_run is not None and not image else None
+    if direct is not None:
+        tool, arguments = direct
+        result = tool_run.call(tool, arguments, model=model, think=False)
+        if "error" in result:
+            answer = result["error"]
+        elif "results" in result:
+            answer = f"我在维基百科找到 {len(result['results'])} 条相关词条。你可以打开下方来源核对。"
+        else:
+            answer = f"本机时钟给出的时间是 {result['time']}。"
+        if history is not None:
+            history.extend([user_message,
+                            {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": tool, "arguments": arguments}}]},
+                            {"role": "tool", "tool_name": tool, "content": json.dumps(result, ensure_ascii=False)},
+                            {"role": "assistant", "content": answer}])
+        return answer
     clarification = clarify_local_reference(question, history) if tools_enabled else None
     if clarification:
         if history is not None:

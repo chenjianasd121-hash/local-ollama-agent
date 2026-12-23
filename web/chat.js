@@ -351,6 +351,24 @@ function messageNode(entry, index) {
       }
       article.append(attachments);
     }
+    if (entry.workflow_id && window.workflowUI) {
+      article.append(window.workflowUI.chatCard(entry.workflow_id));
+    }
+    if (entry.web_sources?.length) {
+      const sources = element('section', 'rag-panel workflow-chat-card');
+      sources.append(element('strong', '', '维基百科来源'));
+      for (const item of entry.web_sources) {
+        if (!/^https:\/\/(?:zh|en)\.wikipedia\.org\/\?curid=\d+$/.test(item.url)) continue;
+        const result = element('div', 'rag-evidence');
+        const link = element('a', '', item.title);
+        link.href = item.url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        result.append(link, element('p', 'rag-muted', item.snippet));
+        sources.append(result);
+      }
+      article.append(sources);
+    }
     const actions = element('div', 'message-actions');
     if (entry.route && window.knowledgeUI) actions.append(window.knowledgeUI.routeLabel(entry.route));
     if (entry.model_fallback) {
@@ -644,7 +662,7 @@ async function sendMessage(event) {
       { role: 'assistant', content: result.answer, tools: result.tools, model: result.model ?? model.name, rag: result.rag,
         memory_used: result.memory_used, memory_candidate: result.memory_candidate, approval_id: result.approval_id,
         tool_trace: result.tool_trace, documents: result.documents, route: result.route, trace_id: result.trace_id,
-        model_fallback: result.model_fallback },
+        model_fallback: result.model_fallback, workflow_id: result.workflow_id, web_sources: result.web_sources },
     );
     conversation.revision = result.revision;
     if (conversation.revision === 1) conversation.title = question.replace(/\s+/g, ' ').slice(0, 36);

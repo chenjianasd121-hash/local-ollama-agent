@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import dataclass
+from reference_tools import SEARCH_REQUEST, TIME_REQUEST
 
 
 MODES = {"auto", "chat", "agent", "rag"}
@@ -49,6 +50,8 @@ def plan_route(requested, question, libraries, *, scope=None, prior=None, image=
         return Route(requested or "agent", "manual" if requested else "legacy")
     if image or memory_capture:
         return Route("agent", "image" if image else "memory")
+    if scope is None and (SEARCH_REQUEST.match(question) or TIME_REQUEST.fullmatch(question)):
+        return Route("agent", "action")
 
     visible = {item["id"]: item for item in libraries if not item["archived"]}
     matching = [ident for ident, item in visible.items() if item["name"].casefold() in question.casefold()]

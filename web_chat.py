@@ -30,7 +30,10 @@ from rag_service import DEFAULT_EMBED_MODEL, RagService
 from rag_store import RagError
 from request_router import MIXED_NOTICE, MODES as ROUTE_MODES, plan_route
 from request_trace import ACTIVE_TRACE, Trace, TraceStore, capture_trace, trace_step
+from reference_tools import SEARCH_REQUEST, TIME_REQUEST
 from tool_api import served as serve_tools
+from knowledge_report import report_spec
+from uuid import NAMESPACE_URL, uuid5
 from workflow import WorkflowService
 from workflow_api import served as serve_workflow
 
@@ -252,6 +255,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 "history": True,
                 "routing": True,
                 "workflows": self.server.workflow is not None,
+                "chat_reports": self.server.workflow is not None,
                 "skills": self.server.skills is not None,
                 "stream_control": True,
                 **engine,
@@ -498,6 +502,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 if trace is not None:
                     trace.replay = True
                     trace.route = conversation.last_reply.get("route", {}).get("kind")
+                self.activate_chat_workflow(profile, conversation.last_reply.get("workflow_id"))
                 return 200, conversation.last_reply
             return 409, CONFLICT
 
@@ -516,6 +521,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 ]
             thinking = model.think_on if think and model.think_on is not None else model.think_off
             rag_result = None
+            workflow_id = None
             tool_run = None
             selected, dependencies = [], {}
             memory_capture = rag_scope is None and asks_to_remember(question)
@@ -533,7 +539,19 @@ class ChatHandler(BaseHTTPRequestHandler):
             elif route.kind in {"rag", "mixed"}:
                 if not self.server.rag:
                     raise RagError("rag_unavailable", "本机知识库暂不可用，请检查数据库。", 503)
-                if requested_route == "auto":
+                spec = report_spec(question, route.scope, name) if requested_route == "auto" and route.kind == "mixed" else None
+                if spec is not None:
+                    service = self.server.workflow
+                    if service is None:
+                        raise RagError("workflow_unavailable", "本机工作流服务暂不可用。", 503)
+                    request_id = str(uuid5(NAMESPACE_URL, json.dumps([profile, session, revision, last_input], ensure_ascii=False)))
+                    with trace_step("workflow_submit"):
+                        service.authorize(profile, "calculate")
+                        service.authorize(profile, "generate_document")
+                        job, _ = service.store.submit(profile, request_id, spec, chat_session=session)
+                        workflow_id = job["id"]
+                    answer = "我已提交查证、计算和报告生成。进度、原文和下载入口会显示在这条对话里。"
+                elif requested_route == "auto":
                     query = question
                     if route.kind == "mixed":
                         # Retrieve from the user's research clause. This tier does not execute follow-on actions.
@@ -557,7 +575,8 @@ class ChatHandler(BaseHTTPRequestHandler):
                     history, recap = prepare_context(history, question)
                     step.update(sent_messages=len(history), recap_chars=len(recap))
                 start = len(history)
-                tools_enabled = model.tools and route.kind == "agent"
+                text_tool = image is None and (SEARCH_REQUEST.match(question) or TIME_REQUEST.fullmatch(question))
+                tools_enabled = route.kind == "agent" and (model.tools or text_tool)
                 options = {"model": name, "think": thinking, "history": history,
                            "tools_enabled": tools_enabled, "tool_think": model.think_off}
                 if recap:
@@ -635,10 +654,14 @@ class ChatHandler(BaseHTTPRequestHandler):
             extra["model_fallback"] = {"requested": requested_model, "used": name, "reason": fallback_reason}
         if rag_result is not None:
             extra["route"]["anchor_index"] = anchor_index if route.anchor else len(conversation.entries)
+        if workflow_id:
+            extra["workflow_id"] = workflow_id
         if trace is not None and trace.profile:
             extra["trace_id"] = trace.id
         if tool_run and tool_run.trace:
             extra["tool_trace"] = tool_run.trace
+        if tool_run and tool_run.web_sources:
+            extra["web_sources"] = tool_run.web_sources
         documents = tool_run.documents if tool_run else ()
         if documents:
             extra["documents"] = [document.describe() for document in documents]
@@ -657,10 +680,19 @@ class ChatHandler(BaseHTTPRequestHandler):
             stream.seal()
         if not store.save(profile, session, revision, conversation, documents=documents):
             return 409, CONFLICT
+        self.activate_chat_workflow(profile, workflow_id)
         if tool_run is not None:
             self.log_tool_run(profile, tool_run, usage, approval_id=approval_id)
         proposal = maybe_propose(self.server.personal, profile, session, question) if route.kind == "agent" else None
         return 200, {**conversation.last_reply, "memory_candidate": proposal} if proposal else conversation.last_reply
+
+    def activate_chat_workflow(self, profile, ident):
+        if ident and self.server.workflow is not None:
+            try:
+                self.server.workflow.store.activate_chat(profile, ident)
+                self.server.workflow.changed.set()
+            except sqlite3.Error:
+                logging.warning("对话工作流等待重新连接。", exc_info=True)
 
 
 def previous_knowledge_turn(conversation):

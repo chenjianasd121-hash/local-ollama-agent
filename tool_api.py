@@ -11,6 +11,7 @@ from agent_tool_handlers import ToolExecutionError, ToolInputError
 from mcp_local import TOOL_ID as MCP_TOOL_ID, discover, text_length
 from personal_store import guard_memory
 from request_trace import trace_step
+from reference_tools import SEARCH_NAME
 
 
 PATH = "/api/tools"
@@ -60,11 +61,11 @@ def dispatch(handler, store, profile, method, segments):
             raise PersonalError("invalid_setting", "工具开关必须为布尔值。")
         tool = store.configure(profile, segments[0], integer(values["revision"], minimum=0), enabled=values["enabled"])
         return 200, {"tool": tool}
-    if segments == ["weather", "configure"] and method == "POST":
+    if len(segments) == 2 and segments[0] in {"weather", SEARCH_NAME} and segments[1] == "configure" and method == "POST":
         values = read_json(handler, {"confirmed", "revision"}, {"confirmed", "revision"})
         if values["confirmed"] is not True:
-            raise PersonalError("confirmation_required", "请确认天气服务的联网范围。")
-        return 200, {"tool": store.configure(profile, "weather", integer(values["revision"], minimum=0))}
+            raise PersonalError("confirmation_required", "请确认外部服务的联网范围。")
+        return 200, {"tool": store.configure(profile, segments[0], integer(values["revision"], minimum=0))}
     if len(segments) == 3 and segments[0] == "approvals" and segments[2] == "decision" and method == "POST":
         ident = identifier(segments[1])
         decision = read_json(handler, {"decision"}, {"decision"})["decision"]

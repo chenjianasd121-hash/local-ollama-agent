@@ -11,6 +11,7 @@ from chat_documents import MAX_BODY, generate_document
 from personal_api import task_fields
 from personal_store import MAX_STEPS, PersonalError, guard_memory, not_found
 from request_trace import trace_step
+from reference_tools import SEARCH_NAME, TIME_NAME, TIME_REQUEST, local_time, public_search, search_query, time_zone
 from mcp_local import TOOL_ID as MCP_TOOL_ID, text_length
 
 
@@ -96,6 +97,17 @@ TOOLS = {
         "scope": "调用内置本机只读示例，只接收本轮消息中的一段文本。",
         "parameters": {"text": parameter("本轮用户明确写出的原文，不含外围引号", maxLength=256)},
     },
+    SEARCH_NAME: {
+        "label": "维基百科资料搜索",
+        "description": "检索用户明确要求上网搜索的公开关键词，返回词条与来源链接。",
+        "scope": "只发送当前消息中明确写出的搜索关键词，访问中文或英文维基百科。",
+        "parameters": {"query": parameter("本轮用户明确写出的公开关键词", maxLength=160)},
+    },
+    TIME_NAME: {
+        "label": "本机日期与时间", "description": "从系统时钟获取日期、时间与时区。",
+        "scope": "读取本机时钟，无需联网。",
+        "parameters": {"zone": parameter("本机时区、UTC 或北京时间", enum=["local", "UTC", "Asia/Shanghai"])},
+    },
 }
 
 
@@ -159,7 +171,8 @@ class ToolStore:
         ).fetchone()
         if row:
             return {"enabled": bool(row["enabled"]), "configured": bool(row["configured"]), "revision": row["revision"]}
-        return {"enabled": name not in {"weather", MCP_TOOL_ID}, "configured": name != "weather", "revision": 0}
+        return {"enabled": name not in {"weather", MCP_TOOL_ID, SEARCH_NAME},
+                "configured": name not in {"weather", SEARCH_NAME}, "revision": 0}
 
     @staticmethod
     def describe(name, settings):
@@ -167,7 +180,7 @@ class ToolStore:
         return {
             "name": name, "label": tool["label"], "description": tool["description"], "scope": tool["scope"],
             "permission": "write" if name in {"create_task", "generate_document"} else "read",
-            "source": "Open-Meteo" if name == "weather" else "本机 MCP" if name == MCP_TOOL_ID else "内置 · 本机",
+            "source": {"weather": "Open-Meteo", MCP_TOOL_ID: "本机 MCP", SEARCH_NAME: "Wikipedia"}.get(name, "内置 · 本机"),
             "approval": "always" if name == "create_task" else "none",
             "parameters": [{"name": key, "type": spec["type"], "description": spec["description"],
                             "required": spec["required"]} for key, spec in tool["parameters"].items()],
@@ -188,7 +201,7 @@ class ToolStore:
             if revision != settings["revision"]:
                 raise PersonalError("conflict", "工具设置已变化，请刷新后重试。", 409)
             if enabled and not settings["configured"]:
-                raise PersonalError("needs_configuration", "请先确认天气服务的联网范围。", 409)
+                raise PersonalError("needs_configuration", "请先确认该工具的联网范围。", 409)
             changes = {"configured": True} if enabled is None else {"enabled": enabled}
             updated = dict(settings, **changes)
             if updated == settings:
@@ -287,6 +300,10 @@ def brief(name, result):
         return f"已生成 {len(result['documents'])} 个本机文档。"
     if name == MCP_TOOL_ID:
         return f"统计得到 {result['characters']} 个字符。"
+    if name == SEARCH_NAME:
+        return f"维基百科返回 {len(result['results'])} 条公开词条。"
+    if name == TIME_NAME:
+        return f"本机时钟返回 {result['time']}。"
     return "在本机任务列表中新增待处理任务，等待审批。"
 
 
@@ -298,6 +315,7 @@ class ToolRun:
         self.started = time()
         self.task = None
         self.documents = []
+        self.web_sources = []
         self.deadline = monotonic() + RUN_SECONDS
         self.allowed = {tool["name"] for tool in store.list_tools(profile) if tool["enabled"] and tool["configured"]}
         if not TASK_INTENT.search(question) or NO_TASK_INTENT.search(question):
@@ -308,6 +326,18 @@ class ToolRun:
             self.allowed.discard("generate_document")
         if not re.search(r"mcp|字符数|多少个字符|count characters", question, re.I):
             self.allowed.discard(MCP_TOOL_ID)
+        if search_query(question) is None:
+            self.allowed.discard(SEARCH_NAME)
+        if not TIME_REQUEST.fullmatch(question):
+            self.allowed.discard(TIME_NAME)
+
+    def direct_request(self):
+        query = search_query(self.question)
+        if query is not None:
+            return SEARCH_NAME, {"query": query}
+        if TIME_REQUEST.fullmatch(self.question):
+            return TIME_NAME, {"zone": time_zone(self.question)}
+        return None
 
     def prompt(self):
         available = "、".join(name for name in TOOLS if name in self.allowed) or "无"
@@ -355,6 +385,8 @@ class ToolRun:
 
     def dispatch(self, name, arguments, *, model, think):
         if name not in self.allowed:
+            if name == SEARCH_NAME and search_query(self.question) is not None:
+                raise ToolInputError("请先在工具中心确认联网范围并启用维基百科资料搜索。")
             raise ToolInputError("此工具未启用或当前请求未授权调用。")
         settings = self.store.get_settings(self.profile, name)
         if not settings["enabled"] or not settings["configured"]:
@@ -362,6 +394,16 @@ class ToolRun:
         validate(name, arguments)
         if name == "calculate":
             return calculate(**arguments)
+        if name == SEARCH_NAME:
+            query = search_query(self.question)
+            if not query or arguments["query"] != query or query.strip().startswith(("http://", "https://")):
+                raise ToolInputError("请在本轮直接写出要联网搜索的公开关键词。")
+            guard_memory(query)
+            result = public_search(query)
+            self.web_sources = result["results"]
+            return result
+        if name == TIME_NAME:
+            return local_time(arguments["zone"])
         if name == "weather":
             city = arguments["city"].strip()
             if city.casefold() not in self.question.casefold():

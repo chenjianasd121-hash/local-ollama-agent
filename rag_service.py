@@ -176,11 +176,11 @@ class RagService:
                 raise RagError("model_changed", "嵌入模型在索引期间变更，请重新索引。", 409)
             self.store.finish(job, prepared, model_key, reused)
 
-    def retrieve(self, profile, question, scope, *, lock_held=False):
+    def retrieve(self, profile, question, scope, *, lock_held=False, limit=MAX_RESULTS):
         with trace_step("retrieval", mode=scope["mode"], candidates=0) as step:
-            return self._retrieve(profile, question, scope, lock_held, step)
+            return self._retrieve(profile, question, scope, lock_held, step, limit)
 
-    def _retrieve(self, profile, question, scope, lock_held, step):
+    def _retrieve(self, profile, question, scope, lock_held, step, limit):
         mode = scope["mode"]
         terms = query_terms(question)
         fts = " OR ".join(f'"{word}"' for word in terms) if mode != "vector" else ""
@@ -223,8 +223,8 @@ class RagService:
                 scores[ident] += 0.028 * overlap
         ordered = sorted(scores, key=lambda ident: (-scores[ident], -similarity.get(ident, 0), ident))
         found = []
-        active = self.store.active_chunks(profile, ordered[:MAX_RESULTS], library_id=scope["library_id"], tag=scope.get("tag", ""))
-        for ident in ordered[:MAX_RESULTS]:
+        active = self.store.active_chunks(profile, ordered[:limit], library_id=scope["library_id"], tag=scope.get("tag", ""))
+        for ident in ordered[:limit]:
             if ident not in active:
                 continue
             entry = by_id[ident]
@@ -344,7 +344,8 @@ class RagService:
                 continue
             if ident not in numbers:
                 numbers[ident] = len(citations) + 1
-                citations.append({"id": ident, "number": numbers[ident]})
+                citations.append({"id": ident, "number": numbers[ident], "quotes": []})
+            citations[numbers[ident] - 1]["quotes"].append(quote)
             lines.append(f"“{quote}” [{numbers[ident]}]")
         answer = "\n\n".join(lines) if lines else NO_EVIDENCE
         return answer, {"mode": scope["mode"], "state": "answered" if lines else "insufficient",

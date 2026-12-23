@@ -29,6 +29,10 @@
 .skill-guide { overflow-wrap: anywhere; }
 .skill-guide ul { margin: 5px 0; padding-inline-start: 22px; }
 .studio-status { align-self: flex-start; }
+.workflow-chat-card { display: grid; gap: 8px; margin: 8px 0 10px; overflow-wrap: anywhere; }
+.workflow-chat-card p { margin: 0; }
+.workflow-calculation { font-size: 15px; color: var(--accent); }
+.workflow-choices { display: grid; gap: 7px; }
 @media (min-width: 850px) {
   .lab-split.lab-two.studio-workflow-layout { grid-template-columns: minmax(210px, .75fr) minmax(300px, 1.25fr); }
 }

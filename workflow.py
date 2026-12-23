@@ -9,6 +9,7 @@ from threading import Event, Thread
 from agent_tool_handlers import ToolInputError, calculate
 from chat_documents import generate_document
 from chat_ollama import send_chat, use_local_adapter
+from knowledge_report import facts_for, format_calculation, select_fact
 from qlora_runtime import MODEL as ADAPTER_MODEL
 from rag_store import RagError
 from request_trace import Trace, capture_trace, trace_step
@@ -76,6 +77,8 @@ class WorkflowService:
                         value = output["retrieve"]["operand"]
                         # Parentheses preserve signs and operator precedence.
                         result = calculate(spec["expression"].replace("$value", f"({value})"))
+                        if spec.get("quantity"):
+                            result = format_calculation(result, output["retrieve"]["quantity"], spec["quantity"])
                 elif step_name == "review":
                     self.validate_sources(profile, spec["scope"], output["retrieve"])
                     result = self.review(spec, output)
@@ -140,8 +143,23 @@ class WorkflowService:
             with use_local_adapter(self.adapter):
                 answer, evidence = self.rag.answer_routed(profile, spec["question"], spec["scope"], model=model,
                                                          supplemental_query=supplemental_query)
+            additional = self.rag.retrieve(profile, spec["question"], {**spec["scope"], "mode": "keyword"},
+                                           lock_held=True, limit=18) if spec.get("quantity") else []
         finally:
             self.rag.model_lock.release()
+        if spec.get("quantity"):
+            candidates = []
+            for item in evidence["candidates"]:
+                try:
+                    current = self.rag.store.chunk(profile, item["id"])
+                except RagError as error:
+                    if error.status != 404:
+                        raise
+                    continue
+                candidates.append({**item, "text": current["text"]})
+            by_id = {item["id"]: item for item in [*additional, *candidates]}
+            verified = {item["id"]: item["quotes"] for item in evidence["citations"]}
+            return select_fact(facts_for(spec["question"], by_id.values()), verified)
         if not evidence["citations"]:
             raise RagError("workflow_insufficient_evidence", "没有可核验的数值证据。", 422)
         quotes = [answer_line.split("” [", 1)[0].lstrip("“") for answer_line in answer.split("\n\n")]
@@ -184,7 +202,8 @@ class WorkflowService:
         evidence, calculation = output["retrieve"], output["calculate"]
         lines = ["## 知识库证据", evidence["answer"], "", "## 来源"]
         lines.extend(f"- {item['name']} · {item['location']} · 版本 {item['version']}" for item in evidence["sources"])
-        lines += ["", "## 计算结果", f"{calculation['expression']} = {calculation['result_text']}"]
+        lines += ["", "## 计算结果",
+                  calculation.get("display") or f"{calculation['expression']} = {calculation['result_text']}"]
         if review:
             lines += ["", "## 复核清单", *(f"- {item}" for item in review)]
         return generate_document(spec["title"], "\n".join(lines), spec["format"])

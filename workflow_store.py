@@ -7,6 +7,7 @@ from time import time
 from uuid import uuid4
 
 from chat_documents import DocumentFile
+from knowledge_report import evidence_from
 from rag_store import RagError, missing
 
 
@@ -72,7 +73,9 @@ class WorkflowStore:
                 (row["id"],))]
         return result
 
-    def submit(self, profile, request_id, spec):
+    def submit(self, profile, request_id, spec, *, chat_session=None):
+        if chat_session is not None:
+            spec = {**spec, "chat_session": chat_session}
         with self.write() as db:
             prior = db.execute("SELECT * FROM workflows WHERE profile=? AND request_id=?", (profile, request_id)).fetchone()
             if prior is not None:
@@ -80,12 +83,12 @@ class WorkflowStore:
                     raise RagError("workflow_request_conflict", "这个请求标识已用于不同的工作流。", 409)
                 return self.describe(db, prior), False
             opened, = db.execute(
-                "SELECT count(*) FROM workflows WHERE profile=? AND state IN ('queued','running','paused')",
+                "SELECT count(*) FROM workflows WHERE profile=? AND state IN ('queued','running','paused','waiting_input','held')",
                 (profile,)).fetchone()
             if opened >= MAX_OPEN:
                 raise RagError("workflow_limit", "待处理工作流过多，请先完成或取消部分工作流。", 429)
             ident, now = str(uuid4()), self.clock()
-            initial = "paused" if spec.get("start_paused") else "queued"
+            initial = "held" if chat_session is not None else "paused" if spec.get("start_paused") else "queued"
             db.execute("INSERT INTO workflows (id,profile,request_id,spec,state,created,updated) VALUES (?,?,?,?,?,?,?)",
                        (ident, profile, request_id, json.dumps(spec, ensure_ascii=False), initial, now, now))
             return self.describe(db, self.owned(db, profile, ident)), True
@@ -96,8 +99,38 @@ class WorkflowStore:
 
     def list(self, profile):
         with self.connect() as db:
-            rows = db.execute("SELECT * FROM workflows WHERE profile=? ORDER BY created DESC LIMIT 100", (profile,))
+            rows = db.execute("SELECT * FROM workflows WHERE profile=? AND state!='held' ORDER BY created DESC LIMIT 100", (profile,))
             return [self.describe(db, row, detail=False) for row in rows]
+
+    def pending_chat_session(self, profile, ident):
+        with self.connect() as db:
+            row = self.owned(db, profile, ident)
+            return json.loads(row["spec"]).get("chat_session") if row["state"] == "held" else None
+
+    def activate_chat(self, profile, ident):
+        with self.write() as db:
+            db.execute("UPDATE workflows SET state='queued',updated=? WHERE profile=? AND id=? AND state='held'",
+                       (self.clock(), profile, ident))
+
+    def choose_evidence(self, profile, ident, choice_id):
+        with self.write() as db:
+            row = self.owned(db, profile, ident)
+            output = json.loads(row["output"])
+            if output.get("retrieve", {}).get("selected_choice") == choice_id:
+                return self.describe(db, row)
+            if row["state"] != "waiting_input":
+                raise RagError("workflow_state", "当前工作流没有待确认的引用。", 409)
+            conflict = output.get("conflict", {})
+            choice = next((item for item in conflict.get("choices", []) if item["choice_id"] == choice_id), None)
+            if choice is None:
+                raise missing()
+            output.pop("conflict", None)
+            output["retrieve"] = evidence_from(choice)
+            if conflict.get("trace_id"):
+                output["retrieve"]["trace_id"] = conflict["trace_id"]
+            db.execute("UPDATE workflows SET state='queued',cursor=1,output=?,updated=? WHERE id=?",
+                       (json.dumps(output, ensure_ascii=False), self.clock(), ident))
+            return self.describe(db, self.owned(db, profile, ident))
 
     def claim(self):
         with self.write() as db:
@@ -128,6 +161,8 @@ class WorkflowStore:
                 if command == "cancel" and action == "pause":
                     raise RagError("workflow_state", "任务正在取消。", 409)
                 command = action
+            elif action == "cancel" and state == "waiting_input":
+                state = "cancelled"
             elif action in {"pause", "cancel"} and state in {"queued", "paused"}:
                 state = "paused" if action == "pause" else "cancelled"
             else:
@@ -154,7 +189,10 @@ class WorkflowStore:
                 output.pop("last_failure", None)
                 steps = workflow_steps(json.loads(current["spec"]))
                 kind = steps[cursor]
-                if kind == "review" and result.get("decision") == "recheck":
+                if kind == "retrieve" and result.get("choices"):
+                    output["conflict"] = result
+                    state = "waiting_input"
+                elif kind == "review" and result.get("decision") == "recheck":
                     output = {"adaptation": result}
                     cursor, state = 0, "queued"
                 else:

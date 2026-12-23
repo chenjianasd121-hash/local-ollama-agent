@@ -3,12 +3,15 @@
   const root = document.querySelector('#workflow-workspace');
   const dialog = document.querySelector('#workflow-modal');
   const logView = document.querySelector('#automation-workspace');
-  const names = { queued: '排队中', running: '执行中', paused: '已暂停',
+  const names = { queued: '排队中', running: '执行中', paused: '已暂停', waiting_input: '等你确认引用', held: '正在连接',
     succeeded: '已完成', failed: '失败', cancelled: '已取消' };
   const steps = { retrieve: '检索', calculate: '计算', review: '自适应复核', report: '生成报告' };
   const errors = { workflow_invalid_result: '检索结果或算式未通过校验。',
     workflow_insufficient_evidence: '当前范围没有可核验的数值证据。',
     workflow_ambiguous_value: '引文包含多个不同数值，请收窄问题。',
+    workflow_quantity_missing: '当前范围内没有找到可核验、带单位的数值。',
+    workflow_unit_mismatch: '原文计量周期与计算请求不一致。',
+    workflow_scope_too_broad: '命中了过多可能的数值，请缩小查询范围。',
     workflow_sources_changed: '来源已更新或失效，恢复后会重新检索。',
     workflow_review_needed: '模型复核发现疑义，请确认问题和证据。',
     workflow_unavailable: '本机工作流暂不可用。', model_busy: '本机模型正在处理另一项请求。',
@@ -121,11 +124,12 @@
           item.append(text(`${source.name} · ${source.location} · 版本 ${source.version}`));
         }
       }
-      if (step.kind === 'calculate' && data) item.append(text(`${data.expression} = ${data.result_text}`));
+      if (step.kind === 'calculate' && data) item.append(text(data.display ?? `${data.expression} = ${data.result_text}`));
       if (data?.trace_id) item.append(action('查看执行详情', () => window.knowledgeUI?.showTrace(data.trace_id), 'rag-link'));
       list.append(item);
     }
     panel.append(list);
+    if (row.state === 'waiting_input') panel.append(choicesPanel(row, () => load()));
     if (explanation?.trace_id) panel.append(action('查看失败追踪', () => window.knowledgeUI?.showTrace(explanation.trace_id), 'rag-link'));
     const controls = element('div', 'rag-controls');
     const command = (label, key) => {
@@ -136,7 +140,7 @@
     if (['queued', 'running'].includes(row.state)) command('暂停工作流', 'pause');
     if (row.state === 'paused') command('恢复工作流', 'resume');
     if (row.state === 'failed') command('重试工作流', 'resume');
-    if (['queued', 'running', 'paused'].includes(row.state)) command('取消工作流', 'cancel');
+    if (['queued', 'running', 'paused', 'waiting_input'].includes(row.state)) command('取消工作流', 'cancel');
     for (const file of row.artifacts) {
       const button = action(file.format === 'pdf' ? '下载 PDF' : '下载 Word', async () => {
         button.disabled = true;
@@ -153,6 +157,82 @@
     return panel;
   }
 
+  function choicesPanel(row, onSelected) {
+    const box = element('div', 'workflow-choices');
+    box.append(text('我找到了不一致的证据。请确认本次按哪条原文计算。', 'rag-notice'));
+    for (const fact of row.output?.conflict?.choices ?? []) {
+      const item = element('div', 'rag-evidence');
+      const unit = fact.unit + (fact.basis ? '/' + fact.basis : '');
+      const pick = action(`采用 ${fact.value} ${unit}`, async () => {
+        const buttons = [...box.querySelectorAll('button')];
+        for (const button of buttons) button.disabled = true;
+        try {
+          await api(`/api/workflows/${row.id}/evidence`, {method: 'POST', body: {choice_id: fact.choice_id}});
+          await onSelected();
+        } catch (failure) {
+          item.append(text(failure.message, 'rag-alert'));
+          for (const button of buttons) button.disabled = false;
+        }
+      });
+      item.append(text(fact.quote, 'rag-quote'), text(`${fact.source.name} · ${fact.source.location} · 版本 ${fact.source.version}`), pick);
+      box.append(item);
+    }
+    return box;
+  }
+
+  function chatCard(id) {
+    const card = element('section', 'rag-panel workflow-chat-card');
+    card.dataset.workflow = id;
+    card.setAttribute('aria-label', '本轮知识工作流');
+    card.append(text('正在读取本轮工作流…'));
+    let showing = '';
+    let reading = false;
+    let timer;
+    async function refresh() {
+      if (reading || !card.isConnected) return;
+      clearTimeout(timer);
+      reading = true;
+      try {
+        const {workflow: row} = await api(`/api/workflows/${id}`);
+        if (!card.isConnected) return;
+        const signature = JSON.stringify(row);
+        if (signature !== showing) {
+          showing = signature;
+          const heading = element('div', 'rag-toolbar');
+          heading.append(element('strong', '', '知识工作流'), element('span', 'tool-chip', namesFor(row)));
+          card.replaceChildren(heading);
+          if (row.state === 'waiting_input') card.append(choicesPanel(row, refresh));
+          if (row.error) card.append(text(errors[row.error] ?? row.error, 'rag-alert'));
+          const quantity = row.output?.retrieve?.quantity;
+          if (quantity) {
+            card.append(text(`原文「${quantity.quote}」`, 'rag-quote'),
+              text(`${quantity.source.name} · ${quantity.source.location} · 版本 ${quantity.source.version}`));
+          }
+          if (row.output?.calculate?.display) card.append(element('strong', 'workflow-calculation', row.output.calculate.display));
+          const controls = element('div', 'rag-controls');
+          for (const file of row.artifacts) {
+            const label = file.format === 'pdf' ? '下载 PDF' : '下载 Word';
+            controls.append(action(label, async () => {
+              try {
+                await downloadLocalArtifact(`/api/workflows/${id}/artifacts/${file.id}`, file.filename);
+              } catch (failure) { card.append(text(failure.message, 'rag-alert')); }
+            }));
+          }
+          if (row.output?.report?.trace_id) controls.append(action('查看报告执行详情',
+            () => window.knowledgeUI?.showTrace(row.output.report.trace_id), 'rag-link'));
+          card.append(controls);
+        }
+        if (['queued', 'running', 'held'].includes(row.state)) timer = setTimeout(refresh, 550);
+      } catch (failure) {
+        showing = '';
+        if (card.isConnected) card.replaceChildren(text(failure.message, 'rag-alert'), action('重试加载', refresh));
+      } finally {
+        reading = false;
+      }
+    }
+    setTimeout(refresh, 0);
+    return card;
+  }
   async function mutate(id, key) {
     if (mutating) return;
     mutating = true;
@@ -270,6 +350,7 @@
   }
 
   window.workflowUI = {
+    chatCard,
     open() { logView.hidden = true; root.hidden = false; load(true); },
     close() { ++revision; root.hidden = true; if (dialog.open) dialog.close(); },
   };

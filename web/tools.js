@@ -8,7 +8,8 @@
   const toolStates = { enabled: '已启用', disabled: '已停用', unconfigured: '待配置' };
   const approvalStates = { pending: '待审批', approved: '已批准', rejected: '已拒绝', expired: '已过期' };
   const priorities = { low: '低', normal: '普通', high: '高' };
-  const icons = { search_notes: '查', match_job: '比', calculate: '＝', weather: '天', create_task: '＋' };
+  const icons = { search_notes: '查', match_job: '比', calculate: '＝', weather: '天', create_task: '＋',
+    web_search: '搜', local_time: '时' };
   const state = { page: 'tools', selected: '', query: '', filter: '', tab: 'pending',
     records: [], busy: false, mutating: false, notice: '', problem: '' };
   let requestToken = 0;
@@ -122,7 +123,7 @@
   function toolRows(records) {
     const rows = records.map(item => {
       const status = statusOf(item);
-      const iconKind = item.name === 'weather' ? 'tool-remote' : item.permission === 'write' ? 'tool-write' : '';
+      const iconKind = ['weather', 'web_search'].includes(item.name) ? 'tool-remote' : item.permission === 'write' ? 'tool-write' : '';
       return `<tr${state.selected === item.name ? ' class="rag-selected"' : ''}>
         <td><div class="rag-file-name"><span class="rag-file-icon ${iconKind}" aria-hidden="true">${icons[item.name] ?? '工'}</span>
           <div><button type="button" class="personal-row-title" data-tools-action="select" data-record="${esc(item.name)}">${esc(item.label)}</button>
@@ -136,7 +137,7 @@
   function toolDetail(item) {
     const status = statusOf(item);
     const required = item.approval === 'always';
-    const note = !item.configured ? '先确认天气服务和联网范围，再启用天气查询。'
+    const note = !item.configured ? '先确认联网范围，再启用此工具。'
       : !item.enabled ? '此工具已停用。'
       : required ? '每次调用都会先展示拟写入的内容，等你批准后才执行。' : '工具启用后，可按当前范围调用。';
     const inputList = item.parameters.map(parameter =>
@@ -151,8 +152,8 @@
       ${item.name === 'weather' ? '<p class="rag-muted">天气数据来源 <a href="https://open-meteo.com/en/docs" rel="noopener noreferrer" target="_blank">Open-Meteo</a></p>' : ''}
       <p class="personal-section-label">输入参数</p><ul class="tools-args">${inputList}</ul>
       <p class="${item.configured ? 'rag-notice' : 'tools-note'}">${note}</p>
-      <div class="rag-controls personal-detail-actions">${item.configured ? toggle : action('配置天气服务', 'configure', 'rag-primary', {disabled: state.mutating})}
-      ${item.name === 'weather' && item.configured ? action('查看联网范围', 'configure', 'rag-link', {disabled: state.mutating}) : ''}</div>`;
+      <div class="rag-controls personal-detail-actions">${item.configured ? toggle : action('配置联网服务', 'configure', 'rag-primary', {disabled: state.mutating})}
+      ${['weather', 'web_search'].includes(item.name) && item.configured ? action('查看联网范围', 'configure', 'rag-link', {disabled: state.mutating}) : ''}</div>`;
   }
 
   function traceLabel(status) {
@@ -241,7 +242,7 @@
       `<button type="button" class="personal-tab" data-tools-action="tab" data-record="${key}"
         aria-pressed="${key === state.tab}">${label}</button>`).join('');
     const enabled = state.records.filter(item => statusOf(item) === 'enabled').length;
-    const hasWeatherConfiguration = state.records.some(item => item.name === 'weather' && !item.configured);
+    const needsNetworkConfiguration = state.records.some(item => ['weather', 'web_search'].includes(item.name) && !item.configured);
     root.innerHTML = `<header class="rag-heading"><div><h1>${isTools() ? '工具中心' : '权限审批'}</h1><p class="rag-muted">
       ${isTools() ? '配置 Agent 可用的工具，查看调用范围和权限。' : '查看请求的操作与参数，再决定是否授权。'}</p></div>
       <div class="rag-controls">${action('刷新', 'refresh')}${isTools() ?
@@ -250,7 +251,7 @@
       ${state.problem ? `<div class="rag-alert" role="alert">${esc(state.problem)} ${action('刷新', 'refresh', 'rag-link')}</div>` : ''}
       ${state.notice ? `<p class="rag-notice" role="status">${esc(state.notice)}</p>` : ''}
       ${isTools() && !state.busy ? `<div class="rag-panel tools-summary"><p class="rag-muted"><strong>${enabled} 个工具已启用</strong>
-        ${hasWeatherConfiguration ? '天气查询需要先确认联网范围。' : ''}</p>${badge('write', '本机写入需审批')}</div>` : ''}
+        ${needsNetworkConfiguration ? '联网工具需要先确认访问范围。' : ''}</p>${badge('write', '本机写入需审批')}</div>` : ''}
       <div class="tools-split${isTools() ? '' : ' approval-view'}"><section class="rag-panel" aria-label="${isTools() ? '工具列表' : '审批列表'}">
         ${controls()}${isTools() ? '' : `<div class="personal-tabs tools-tabs" aria-label="审批状态">${tabs}</div>`}<div id="tools-results"></div></section>
         <aside class="rag-panel rag-detail personal-detail tools-detail" id="tools-detail" aria-label="${isTools() ? '工具详情' : '审批详情'}" tabindex="-1" hidden></aside>
@@ -292,14 +293,14 @@
   }
 
   function configure(item) {
-    modal({ title: '天气联网范围', description: '启用后，天气查询会访问 Open-Meteo。',
-      body: `<dl class="tools-payload">${facts([['服务', 'Open-Meteo'], ['请求范围', item.scope]])}</dl>
+    modal({ title: '工具联网范围', description: `启用后，${item.label}会访问 ${item.source}。`,
+      body: `<dl class="tools-payload">${facts([['服务', item.source], ['请求范围', item.scope]])}</dl>
         ${item.configured ? '' : '<label class="rag-field"><input type="checkbox" required>我确认上述联网范围</label>'}`,
       submitLabel: '确认联网范围',
       submit: item.configured ? null : async () => {
-        const result = await api('/weather/configure', 'POST', {confirmed: true, revision: item.revision});
+        const result = await api(`/${encodeURIComponent(item.name)}/configure`, 'POST', {confirmed: true, revision: item.revision});
         replaceRecord(result.tool);
-        state.notice = '已保存联网范围。现在可以单独启用天气查询。';
+        state.notice = `已保存联网范围。现在可以启用${item.label}。`;
       },
     });
   }
