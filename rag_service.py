@@ -240,9 +240,9 @@ class RagService:
         quotes = self.select_quotes(question, candidates, model=model, think=think)
         return self.format_answer(profile, scope, candidates, quotes)
 
-    def answer_routed(self, profile, question, scope, *, model, think=False, anchor=""):
-        queries = [question]
-        if anchor or COMPOUND.search(question):
+    def answer_routed(self, profile, question, scope, *, model, think=False, anchor="", supplemental_query=None):
+        queries = [supplemental_query or question]
+        if supplemental_query is None and (anchor or COMPOUND.search(question)):
             queries = self.rewrite(question, anchor, model=model)
         candidates = self.retrieve(profile, queries[0], scope, lock_held=True)
         # Match the original scope for every query. A second keyword pass can
