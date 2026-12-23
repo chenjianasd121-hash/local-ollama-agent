@@ -10,6 +10,7 @@ from agent_tool_handlers import ToolExecutionError, ToolInputError, calculate, q
 from chat_documents import MAX_BODY, generate_document
 from personal_api import task_fields
 from personal_store import MAX_STEPS, PersonalError, guard_memory, not_found
+from request_trace import trace_step
 
 
 APPROVAL_TTL = 30 * 60
@@ -320,12 +321,17 @@ class ToolRun:
 
     def call(self, name, arguments, *, model, think):
         started = monotonic()
-        try:
-            result = self.dispatch(name, arguments, model=model, think=think)
-        except (ToolInputError, ToolExecutionError, PersonalError) as error:
-            result = {"error": str(error)}
-        except (TimeoutError, OSError, ValueError):
-            result = {"error": "工具暂时不可用，请稍后重试。"}
+        with trace_step("tool", tool=name if name in TOOLS else "unregistered") as step:
+            try:
+                result = self.dispatch(name, arguments, model=model, think=think)
+            except (ToolInputError, ToolExecutionError, PersonalError) as error:
+                result = {"error": str(error)}
+            except (TimeoutError, OSError, ValueError):
+                result = {"error": "工具暂时不可用，请稍后重试。"}
+            if "error" in result:
+                step["status"] = "failed"
+            elif result.get("pending"):
+                step["status"] = "waiting"
         if name in TOOLS:
             status = "pending" if result.get("pending") else "failed" if "error" in result else "returned"
             self.trace.append({"name": name, "label": TOOLS[name]["label"], "status": status,

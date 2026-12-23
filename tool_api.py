@@ -7,6 +7,7 @@ from personal_store import PersonalError, not_found
 from rag_api import identifier, read_json
 from rag_store import RagError
 from agent_tools import TOOLS
+from request_trace import trace_step
 
 
 PATH = "/api/tools"
@@ -58,5 +59,8 @@ def dispatch(handler, store, profile, method, segments):
             return conversation is not None and any(entry.get("approval_id") == approval_id
                                                     for entry in conversation.entries)
 
-        return 200, {"approval": store.decide(profile, ident, decision, linked)}
+        with trace_step("approval", decision=decision) as step:
+            approval = store.decide(profile, ident, decision, linked)
+            step["status"] = approval["status"]
+        return 200, {"approval": approval}
     raise not_found()

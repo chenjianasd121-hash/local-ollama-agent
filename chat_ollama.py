@@ -6,6 +6,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from qlora_runtime import AdapterSession, MODEL as ADAPTER_MODEL
+from request_trace import trace_step
 
 
 DEFAULT_MODEL = "qwen3.5:4b"
@@ -85,18 +86,23 @@ def send_chat(
     if usage is not None:
         usage.calls += 1
     worker = ACTIVE_ADAPTER.get()
-    if worker is not None and model == ADAPTER_MODEL:
-        response = worker.chat(payload, timeout)
-    else:
-        if worker is not None:
-            payload["keep_alive"] = 0
-        response = request_ollama("/api/chat", payload, timeout=timeout)
-    if usage is not None:
+    adapted = worker is not None and model == ADAPTER_MODEL
+    with trace_step("model", model=model, operation="chat", backend="adapter" if adapted else "ollama",
+                    input_tokens=None, output_tokens=None) as step:
+        if adapted:
+            response = worker.chat(payload, timeout)
+        else:
+            if worker is not None:
+                payload["keep_alive"] = 0
+            response = request_ollama("/api/chat", payload, timeout=timeout)
         counts = [response.get(field) for field in ("prompt_eval_count", "eval_count")]
-        if all(type(count) is int and count >= 0 for count in counts):
+        for field, count in zip(("input_tokens", "output_tokens"), counts):
+            if type(count) is int and count >= 0:
+                step[field] = count
+        if usage is not None and all(type(count) is int and count >= 0 for count in counts):
             usage.total += sum(counts)
             usage.measured += 1
-    return response["message"]
+        return response["message"]
 
 
 def ask_ollama(
