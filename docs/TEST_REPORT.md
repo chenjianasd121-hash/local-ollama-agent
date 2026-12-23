@@ -13,6 +13,8 @@
 
 首次浏览器运行发现状态接口读取了处理器上的错误属性，修正为服务对象后完整通过。自适应复核显式要求二次检索的检查点回退在受控测试中验证，真实模拟样本直接复核通过。
 
+本机 8767 切换前对原有四库做 SQLite 一致性备份和完整性检查，并在本机应用数据目录保留原模型配置与旧代码副本。切换后原四库再次通过 `quick_check`，关键内容表计数、模型配置摘要及网页三个模型选项与切换前一致。在线状态声明路由和工作流均可用。
+
 ```powershell
 .venv\Scripts\python.exe -B -X utf8 -m unittest discover -s tests
 .venv\Scripts\python.exe -B -X utf8 evals\workflow_live.py --output (Join-Path $env:TEMP "workflow-live.json")
