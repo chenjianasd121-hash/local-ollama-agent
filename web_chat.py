@@ -25,6 +25,8 @@ from qlora_runtime import AdapterConfig, LABEL as ADAPTER_LABEL, MODEL as ADAPTE
 from rag_api import scope_from, served as serve_rag
 from rag_service import DEFAULT_EMBED_MODEL, RagService
 from rag_store import RagError
+from request_router import MIXED_NOTICE, MODES as ROUTE_MODES, plan_route
+from request_trace import ACTIVE_TRACE, Trace, TraceStore, capture_trace, trace_step
 from tool_api import served as serve_tools
 
 
@@ -46,6 +48,8 @@ FILES = {
 }
 IDENTIFIER = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 CONVERSATIONS_PATH = "/api/conversations"
+TRACE_PATH = re.compile(rf"/api/traces/({IDENTIFIER.pattern})")
+APPROVAL_PATH = re.compile(rf"/api/tools/approvals/{IDENTIFIER.pattern}/decision")
 DOCUMENT_PATH = re.compile(rf"{CONVERSATIONS_PATH}/({IDENTIFIER.pattern})/documents/({IDENTIFIER.pattern})")
 CONFLICT = {"error": "对话已更新，请加载最新记录后重试。"}
 STORAGE_ERROR = {"error": "目前无法访问本机聊天记录，请稍后重试。"}
@@ -64,6 +68,11 @@ class ChatServer(ThreadingHTTPServer):
             if self.adapter else None
         )
         self.store = ConversationStore(directory)
+        self.traces = None
+        try:
+            self.traces = TraceStore(directory)
+        except sqlite3.Error:
+            logging.warning("请求追踪数据库暂不可用。", exc_info=True)
         self.model_report = directory / "model-lab-report.json"
         self.generation = Lock()
         self.rag = None
@@ -109,6 +118,9 @@ class ChatHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         if filename:
             self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(filename, safe='')}")
+        trace = ACTIVE_TRACE.get()
+        if trace is not None:
+            self.send_header("X-Trace-Id", trace.id)
         self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'")
         self.end_headers()
         try:
@@ -117,6 +129,13 @@ class ChatHandler(BaseHTTPRequestHandler):
             pass
 
     def send_json(self, status: int, payload: dict) -> None:
+        trace = ACTIVE_TRACE.get()
+        if trace is not None and trace.profile and self.server.traces is not None:
+            approval_id = payload.get("approval_id") or (payload.get("approval") or {}).get("id")
+            try:
+                self.server.traces.save(trace, trace.finish(status, approval_id))
+            except sqlite3.Error:
+                logging.warning("请求追踪暂不可写。", exc_info=True)
         self.send_body(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json")
 
     def local_request(self) -> bool:
@@ -151,6 +170,10 @@ class ChatHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if not self.local_request():
             self.send_json(403, {"error": "请从本机浏览器打开聊天页。"})
+            return
+        trace = TRACE_PATH.fullmatch(self.path)
+        if trace:
+            self.get_trace(trace[1])
             return
         if (serve_models(self, "GET") or serve_automation(self, "GET") or serve_tools(self, "GET")
                 or serve_personal(self, "GET") or serve_rag(self, "GET")):
@@ -202,6 +225,24 @@ class ChatHandler(BaseHTTPRequestHandler):
         else:
             self.send_json(404, {"error": "页面不存在。"})
 
+    def get_trace(self, ident):
+        profile = self.headers.get("X-Local-Profile", "")
+        if not IDENTIFIER.fullmatch(profile):
+            self.send_json(400, {"error": "工作区标识无效。"})
+            return
+        try:
+            if self.server.traces is None:
+                self.send_json(503, {"error": "请求追踪暂不可用。"})
+                return
+            record = self.server.traces.get(profile, ident)
+        except sqlite3.Error:
+            self.send_json(503, {"error": "请求追踪暂不可用。"})
+            return
+        if record is None:
+            self.send_json(404, {"error": "找不到该请求记录。"})
+            return
+        self.send_json(200, {"trace": record})
+
     def do_DELETE(self) -> None:
         if not self.local_request():
             self.send_json(403, {"error": "请从本机浏览器打开聊天页。"})
@@ -242,6 +283,17 @@ class ChatHandler(BaseHTTPRequestHandler):
         if not self.local_request():
             self.send_json(403, {"error": "请从本机浏览器打开聊天页。"})
             return
+        endpoint = {"/api/chat": "chat", "/api/v1/search": "search"}.get(self.path)
+        if APPROVAL_PATH.fullmatch(self.path):
+            endpoint = "approval"
+        if endpoint is None:
+            self.post_local()
+            return
+        profile = self.headers.get("X-Local-Profile", "")
+        with capture_trace(Trace(endpoint, profile if IDENTIFIER.fullmatch(profile) else None)):
+            self.post_local()
+
+    def post_local(self) -> None:
         if serve_automation(self, "POST") or serve_tools(self, "POST") or serve_personal(self, "POST") or serve_rag(self, "POST"):
             return
         if self.path != "/api/chat":
@@ -271,7 +323,13 @@ class ChatHandler(BaseHTTPRequestHandler):
             if type(think) is not bool or type(revision) is not int or revision < 0:
                 raise ValueError
             rag_scope = scope_from(body["rag"]) if "rag" in body else None
-            if rag_scope and (len(question) > 2500 or not self.headers.get("X-Local-Profile")):
+            requested_route = body.get("route")
+            has_profile = bool(self.headers.get("X-Local-Profile"))
+            if "route" in body and (not isinstance(requested_route, str) or requested_route not in ROUTE_MODES):
+                raise RagError("invalid_route", "请求模式无效。")
+            if (requested_route == "rag" and not rag_scope) or (rag_scope and requested_route in {"chat", "agent"}):
+                raise RagError("invalid_route", "选择知识问答须提供检索范围，聊天或工具模式不接受知识库范围。")
+            if (rag_scope or requested_route == "auto") and (len(question) > 2500 or not has_profile):
                 raise RagError("invalid_question", "知识问答需要浏览器标识，问题最多 2500 个字符。")
         except RagError as error:
             self.send_json(error.status, {"code": error.code, "error": str(error)})
@@ -296,7 +354,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         try:
             with use_local_adapter(self.server.adapter):
                 status, reply = self.answer(profile, session, question, revision, think, name, rag_scope=rag_scope,
-                                            has_profile=bool(self.headers.get("X-Local-Profile")), image=image)
+                                            has_profile=has_profile, image=image, requested_route=requested_route)
         except sqlite3.Error:
             status, reply = 503, STORAGE_ERROR
         finally:
@@ -316,7 +374,7 @@ class ChatHandler(BaseHTTPRequestHandler):
 
     def answer(
         self, profile: str, session: str, question: str, revision: int, think: bool, name: str, *, rag_scope=None,
-        has_profile=False, image=None,
+        has_profile=False, image=None, requested_route=None,
     ) -> tuple[int, dict]:
         store = self.server.store
         conversation = store.load(profile, session) or Conversation()
@@ -325,8 +383,14 @@ class ChatHandler(BaseHTTPRequestHandler):
             last_input.append(rag_scope)
         if image:
             last_input.append({"image": image.sha256, "name": image.name})
+        if requested_route:
+            last_input.append({"route": requested_route})
+        trace = ACTIVE_TRACE.get()
         if conversation.revision != revision:
             if conversation.revision == revision + 1 and conversation.last_input == last_input:
+                if trace is not None:
+                    trace.replay = True
+                    trace.route = conversation.last_reply.get("route", {}).get("kind")
                 return 200, conversation.last_reply
             return 409, CONFLICT
 
@@ -348,10 +412,32 @@ class ChatHandler(BaseHTTPRequestHandler):
             tool_run = None
             selected, dependencies = [], {}
             memory_capture = rag_scope is None and asks_to_remember(question)
-            if rag_scope is not None:
+            libraries = self.server.rag.store.list_libraries(profile) if requested_route == "auto" and self.server.rag else []
+            prior, anchor_index = previous_knowledge_turn(conversation)
+            with trace_step("routing") as step:
+                route = plan_route(requested_route, question, libraries, scope=rag_scope, prior=prior,
+                                   image=bool(image), memory_capture=memory_capture)
+                step.update(route=route.kind, reason=route.reason)
+            if trace is not None:
+                trace.route = route.kind
+            if route.kind == "clarify":
+                answer = route.reply
+                new_turn = [{"role": "user", "content": question}, {"role": "assistant", "content": answer}]
+            elif route.kind in {"rag", "mixed"}:
                 if not self.server.rag:
                     raise RagError("rag_unavailable", "本机知识库暂不可用，请检查数据库。", 503)
-                answer, rag_result = self.server.rag.answer(profile, question, rag_scope, model=name, think=thinking)
+                if requested_route == "auto":
+                    query = question
+                    if route.kind == "mixed":
+                        # Retrieve from the user's research clause. This tier does not execute follow-on actions.
+                        query = re.split(r"[，,；;。]?\s*(?:然后|再(?:生成|计算|创建|导出|制作|下载)|接着)|\s+then\s+",
+                                         question, maxsplit=1, flags=re.I)[0]
+                    answer, rag_result = self.server.rag.answer_routed(
+                        profile, query, route.scope, model=name, think=thinking, anchor=route.anchor)
+                    if route.kind == "mixed":
+                        answer += f"\n\n{MIXED_NOTICE}"
+                else:
+                    answer, rag_result = self.server.rag.answer(profile, question, route.scope, model=name, think=thinking)
                 new_turn = [{"role": "user", "content": question}, {"role": "assistant", "content": answer}]
             else:
                 if self.server.personal:
@@ -361,11 +447,12 @@ class ChatHandler(BaseHTTPRequestHandler):
                 if image or not model.vision:
                     history = [{key: value for key, value in item.items() if key != "images"} for item in history]
                 start = len(history)
+                tools_enabled = model.tools and route.kind == "agent"
                 options = {"model": name, "think": thinking, "history": history,
-                           "tools_enabled": model.tools, "tool_think": model.think_off}
+                           "tools_enabled": tools_enabled, "tool_think": model.think_off}
                 if image:
                     options["image"] = image.data
-                if self.server.tools and model.tools and has_profile:
+                if self.server.tools and tools_enabled and has_profile:
                     tool_run = ToolRun(self.server.tools, profile, question, execute_tool)
                     options["tool_run"] = tool_run
                 elif has_profile and self.server.tools is None:
@@ -431,6 +518,11 @@ class ChatHandler(BaseHTTPRequestHandler):
             "answer": answer, "tools": list(tools), "revision": conversation.revision, "model": name,
         }
         extra = {"rag": rag_result} if rag_result is not None else {}
+        extra["route"] = route.describe()
+        if rag_result is not None:
+            extra["route"]["anchor_index"] = anchor_index if route.anchor else len(conversation.entries)
+        if trace is not None and trace.profile:
+            extra["trace_id"] = trace.id
         if tool_run and tool_run.trace:
             extra["tool_trace"] = tool_run.trace
         documents = tool_run.documents if tool_run else ()
@@ -451,8 +543,21 @@ class ChatHandler(BaseHTTPRequestHandler):
             return 409, CONFLICT
         if tool_run is not None:
             self.log_tool_run(profile, tool_run, usage, approval_id=approval_id)
-        proposal = maybe_propose(self.server.personal, profile, session, question) if rag_scope is None else None
+        proposal = maybe_propose(self.server.personal, profile, session, question) if route.kind == "agent" else None
         return 200, {**conversation.last_reply, "memory_candidate": proposal} if proposal else conversation.last_reply
+
+
+def previous_knowledge_turn(conversation):
+    if len(conversation.entries) < 2 or not conversation.entries[-1].get("rag"):
+        return None, 0
+    latest = conversation.entries[-1].get("route", {})
+    index = latest.get("anchor_index", len(conversation.entries) - 2)
+    scope = latest.get("scope")
+    if not scope and conversation.last_input and len(conversation.last_input) > 3:
+        scope = conversation.last_input[3]
+    if isinstance(scope, dict) and "library_id" in scope and 0 <= index < len(conversation.entries):
+        return (scope, conversation.entries[index]["content"]), index
+    return None, 0
 
 
 def main() -> None:

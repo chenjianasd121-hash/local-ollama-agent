@@ -1,5 +1,32 @@
 # 本地知识库 API
 
+## 自动路由和执行追踪
+
+`POST /api/chat` 接受可选的 `route`，原请求格式继续兼容。
+
+| 值 | 行为 |
+| --- | --- |
+| `auto` | 需要 `X-Local-Profile`。自动决定 `chat`、`rag`、`agent`、`mixed` 或 `clarify`。可以附带 `rag` 显式限定范围。 |
+| `chat` | 直接生成，关闭工具调用。 |
+| `agent` | 使用现有工具循环和权限检查。 |
+| `rag` | 使用随请求提供的知识库范围。 |
+| 省略 | 保留原行为。传入 `rag` 时执行原知识问答，否则使用原聊天与工具入口。 |
+
+```json
+{
+  "session": "43b3b422-d26e-44ca-bac3-6ca120b0ebaf",
+  "message": "岚桥示例库里的监听端口是多少？",
+  "revision": 0,
+  "think": false,
+  "model": "qwen3.5:4b",
+  "route": "auto"
+}
+```
+
+回答增加 `route.kind`、`route.reason` 和适用时的 `route.scope`。知识引用沿用 `rag.citations` 与 `rag.candidates`，通过 `GET /api/v1/chunks/{id}` 取当前可见原文。混合请求此阶段仅返回查证结果，工具任务另起一轮执行。
+
+聊天、`POST /api/v1/search` 和审批决定响应提供 `X-Trace-Id`。已保存的聊天回复含首次执行的 `trace_id`。幂等重发时回复不变，本次响应头对应一条 `replay: true` 的新记录。相同工作区可用 `GET /api/traces/{id}` 取状态、耗时、事件、实际 Token 和审批关联。计数不可用时保持 `null`。跨工作区、过期或不存在的记录返回 404。
+
 ## 文档生成和下载
 
 使用同源的 `POST /api/chat`，在普通对话消息中请求生成 PDF 或 Word。打开「生成文档」工具后，支持工具调用的模型可以在一轮中生成两种格式。成功响应的 `documents` 数组包含文件 `id`、`filename`、`format` 和 `bytes`。读取会话历史时，同样可以从对应的助手消息获取附件元数据。

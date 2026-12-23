@@ -112,6 +112,24 @@ class RagTests(unittest.TestCase):
         self.assertIn("资料不足", answer)
         self.assertEqual(proof["citations"], [])
 
+    def test_rewrite_cannot_replace_the_current_evidence_question(self):
+        past = "极光网关的部署代号是什么？"
+        current = "那它的监听端口呢？"
+        self.upload("极光网关部署代号是 A-014。极光网关的监听端口是 8247。")
+        self.rag.index_one()
+
+        def choose_evidence(messages, **options):
+            request = json.loads(messages[-1]["content"])
+            self.assertEqual(request["question"], current)
+            self.assertEqual(request["previous_user_question"], past)
+            return {"content": json.dumps({"quotes": [{"id": 1, "quote": "极光网关的监听端口是 8247。"}]})}
+
+        with patch.object(self.rag, "rewrite", return_value=[past]), patch("rag_service.send_chat", choose_evidence):
+            answer, proof = self.rag.answer_routed(self.owner, current, self.scope(), model="fixture", anchor=past)
+        self.assertIn("8247", answer)
+        self.assertNotIn("A-014", answer)
+        self.assertEqual(proof["state"], "answered")
+
     def test_index_job_cannot_publish_superseded_version(self):
         doc, _ = self.upload("旧版极光组件库 Naive UI。")
         old = self.store.claim()
