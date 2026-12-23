@@ -14,12 +14,13 @@ from web_chat import ChatServer
 
 
 MODEL = "test:latest"
+PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMBAAZ/lR0AAAAASUVORK5CYII="
 
 
 def fake_agent(question, *, history, **settings):
     answer = f"{history[-2]['content']} → {question}" if history else f"已收到 {question}"
     history.extend((
-        {"role": "user", "content": question},
+        {"role": "user", "content": question, **({"images": [settings["image"]]} if settings.get("image") else {})},
         {"role": "assistant", "content": answer, "thinking": "内部推理测试值"},
     ))
     return answer
@@ -34,7 +35,7 @@ class ChatHistoryTests(unittest.TestCase):
         self.session = str(uuid4())
         catalog = patch("web_chat.ModelCatalog.installed", return_value={MODEL: LocalModel(MODEL, False)})
         agent = patch("web_chat.run_agent", side_effect=fake_agent)
-        catalog.start()
+        self.catalog = catalog.start()
         self.agent = agent.start()
         self.addCleanup(catalog.stop)
         self.addCleanup(agent.stop)
@@ -64,9 +65,10 @@ class ChatHistoryTests(unittest.TestCase):
             with error:
                 return error.code, json.load(error)
 
-    def send(self, message, revision=0):
+    def send(self, message, revision=0, **extras):
         return self.request("/api/chat", payload={
             "session": self.session, "message": message, "revision": revision, "think": False, "model": MODEL,
+            **extras,
         })
 
     @property
@@ -118,6 +120,33 @@ class ChatHistoryTests(unittest.TestCase):
             self.assertEqual(self.request(self.thread_path)[0], 404)
             self.agent.side_effect = fake_agent
             self.assertEqual(self.send("请回复")[0], 200)
+
+    def test_latest_visual_attachment_is_durable_without_exporting_image_bytes(self):
+        self.catalog.return_value = {MODEL: LocalModel(MODEL, False, vision=True)}
+        attachment = {"name": "first.png", "data": PNG}
+        with self.server() as first:
+            reply = self.send("读取第一张图", image=attachment)
+            self.assertEqual(reply[0], 200)
+            self.assertEqual(self.send("读取第一张图", image=attachment), reply)
+            self.assertEqual(self.agent.call_count, 1)
+            self.assertEqual(first.store.load(self.profile, self.session).history[0]["images"], [PNG])
+            transcript = self.request(self.thread_path)[1]
+            self.assertEqual(transcript["entries"][0]["image_name"], "first.png")
+            self.assertNotIn(PNG, json.dumps(transcript))
+
+        with self.server() as second:
+            self.assertEqual(self.send("读取第二张图", revision=1, image={"name": "second.png", "data": PNG})[0], 200)
+            saved = second.store.load(self.profile, self.session)
+            self.assertEqual([index for index, item in enumerate(saved.history) if item.get("images")], [2])
+            self.assertEqual([item["image_name"] for item in saved.entries if "image_name" in item], ["first.png", "second.png"])
+
+    def test_invalid_or_unsupported_image_never_reaches_the_model(self):
+        with self.server():
+            status, reply = self.send("读图片", image={"name": "invalid.png", "data": "dGV4dA=="})
+            self.assertEqual((status, reply["code"]), (400, "invalid_image"))
+            status, reply = self.send("读图片", image={"name": "sample.png", "data": PNG})
+            self.assertEqual((status, reply["code"]), (400, "vision_required"))
+            self.agent.assert_not_called()
 
 
 if __name__ == "__main__":

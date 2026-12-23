@@ -37,4 +37,32 @@ Set-Location -LiteralPath $work
 & $python -B -X utf8 "$repo\training\train_qlora.py" --output .\experiment-01 --repo $repo --evaluate-only
 ```
 
-如需在本地评测中心展示实测记录，可将 report.py 生成并核对的 model-lab-report.json 放到助手的数据目录。报告保存首步峰值、分项成绩和逐题输出。适配器产物通过独立的 Ollama 导入核验后才能切换推理标签。
+如需在本地评测中心展示实测记录，可将 report.py 生成并核对的 model-lab-report.json 放到助手的数据目录。报告保存首步峰值、分项成绩和逐题输出。使用 Ollama 运行转换后的模型时，需要单独核验转换结果和推理兼容性。
+
+## 从网页使用已验证的适配器
+
+在完成上面的本机训练后，从 PowerShell 写入网页配置。把训练目录、Python 路径和适配器目录替换为实际路径。示例默认启用图片能力，视觉预处理配置由上面的下载脚本一并获取。
+
+```powershell
+$trainingDir = 'D:\local-agent-training'
+$trainingPython = 'D:\local-agent-training-env\Scripts\python.exe'
+$adapterDir = Join-Path $trainingDir 'experiment-01\adapter'
+$officialDir = Join-Path $trainingDir 'official-model'
+$appData = Join-Path $env:LOCALAPPDATA 'LocalOllamaAssistant'
+New-Item -Path $appData -ItemType Directory -Force | Out-Null
+$adapterHash = (Get-FileHash -LiteralPath (Join-Path $adapterDir 'adapter_model.safetensors') -Algorithm SHA256).Hash
+[ordered]@{
+    python = $trainingPython
+    base = Join-Path $trainingDir 'text-model'
+    tokenizer = $officialDir
+    adapter = $adapterDir
+    adapter_sha256 = $adapterHash.ToLowerInvariant()
+    vision_base = $officialDir
+} | ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath (Join-Path $appData 'qlora-runtime.json')
+```
+
+视觉环境还需安装与本机 PyTorch 构建匹配的 torchvision 及 Pillow。验收环境使用 PyTorch `2.14.1+cu126`、torchvision `0.29.1+cu126` 和 Pillow `13.0.0`。 [PyTorch 与 torchvision 安装](https://pytorch.org/get-started/locally/)
+
+在仓库目录重启网页服务，再从聊天页顶部选择「Qwen3.5-4B · 优化版」。启用视觉时会显示「支持图片」标记，可在普通对话中上传图片。视觉编码器使用同一官方提交的原始权重，图片最长边按 1024 像素处理。运行时逐个核对加载后的适配器张量。
+
+`vision_base` 为可选字段，省略时优化版提供文字对话和工具调用。首次发消息时，网页通过本机训练环境加载权重，整轮结束后释放显存。原 Ollama 模型仍可在同一个菜单中使用。使用 `--data-dir` 启动独立工作区时，把 `qlora-runtime.json` 写入该目录。

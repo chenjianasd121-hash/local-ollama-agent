@@ -53,7 +53,8 @@
   function models() {
     const {data,report} = state;
     const query = state.query.trim().toLowerCase();
-    const list = data.models.filter(item => (state.filter === 'all' || item.kind === state.filter) && item.name.toLowerCase().includes(query));
+    const list = data.models.filter(item => (state.filter === 'all' || item.kind === state.filter) &&
+      (item.name + ' ' + (item.label ?? '')).toLowerCase().includes(query));
     const selected = list.find(item => item.name === state.selected) || list[0];
     if (selected) state.selected = selected.name;
     const gpu = data.gpu;
@@ -61,7 +62,7 @@
       '<button class="personal-tab" data-lab-action="filter" data-id="' + id + '" aria-pressed="' +
       (state.filter===id) + '" type="button">' + label + '</button>').join('');
     const rows = list.map(item => '<tr' + (item === selected ? ' class="rag-selected"' : '') + '><td>' +
-      '<button class="personal-row-title" data-lab-action="model" data-id="' + esc(item.name) + '" type="button">' + esc(item.name) +
+      '<button class="personal-row-title" data-lab-action="model" data-id="' + esc(item.name) + '" type="button">' + esc(item.label ?? item.name) +
       '</button><small class="rag-muted">' + (item.kind === 'embedding' ? '嵌入 · 知识库索引' : '本机推理') +
       '</small></td><td>' + esc(item.quantization) + '</td><td class="lab-size">' + size(item.bytes) + '</td></tr>').join('');
     return '<section class="rag-panel lab-summary" aria-label="本机环境"><div><h2>' + esc(gpu?.name ?? '显卡信息暂不可用') +
@@ -83,7 +84,8 @@
     const active = model.name === defaultModel || model.name === defaultModel + ':latest';
     return '<aside class="rag-panel rag-detail lab-card" aria-label="模型详情"><div class="lab-head"><h2>模型详情</h2>' +
       badge(active ? '当前默认' : '已安装','enabled') + '</div><h3>' + esc(model.name) + '</h3>' +
-      facts([['运行环境','Ollama'],['来源',model.parent || model.family],['文件格式',model.format],
+      facts([['运行环境',model.engine ?? 'Ollama'],['来源',model.parent || model.family],['文件格式',model.format],
+        ...(model.vision ? [['输入','文字与图片']] : []),
         ['量化',model.quantization],['标签大小',size(model.bytes)]]) +
       (model.parent ? '<p class="rag-notice">基于 ' + esc(model.parent) + ' 配置的本地标签。</p>' : '') + '</aside>';
   }

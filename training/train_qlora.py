@@ -70,16 +70,17 @@ def make_example(tokenizer, case, length):
             "use_cache":False}
 
 
-def qlora_model(output, adapter_path=None):
+def qlora_model(output, adapter_path=None, *, base_path=None):
     dtype = torch.bfloat16
     cfg = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
                              bnb_4bit_use_double_quant=True, bnb_4bit_compute_dtype=dtype)
     base, loading = Qwen3_5ForCausalLM.from_pretrained(
-        ROOT / "text-model", quantization_config=cfg, device_map={"":0}, dtype=dtype,
+        base_path or ROOT / "text-model", quantization_config=cfg, device_map={"":0}, dtype=dtype,
         local_files_only=True, attn_implementation="sdpa", output_loading_info=True,
     )
     checked = {name:sorted(values) for name,values in loading.items() if values and name.endswith("_keys")}
-    records(output/("reload-check.json" if adapter_path else "load-check.json"),checked)
+    if output is not None:
+        records(output/("reload-check.json" if adapter_path else "load-check.json"),checked)
     if checked:
         raise RuntimeError(f"Checkpoint key check failed: {checked}")
     quantized = sum(isinstance(module, bnb.nn.Linear4bit) for module in base.modules())

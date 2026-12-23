@@ -16,6 +16,11 @@ const prompt = document.querySelector('#prompt');
 const sendButton = document.querySelector('#send');
 const think = document.querySelector('#think');
 const modelSelect = document.querySelector('#model-select');
+const imageInput = document.querySelector('#chat-image');
+const imageButton = document.querySelector('#add-chat-image');
+const imagePreview = document.querySelector('#chat-attachment');
+const imageThumbnail = document.querySelector('#chat-attachment-preview');
+const imageName = document.querySelector('#chat-attachment-name');
 const error = document.querySelector('#error');
 const announcement = document.querySelector('#announcement');
 const historyActions = document.querySelector('#history-actions');
@@ -104,6 +109,8 @@ function conversationFrom(summary = {}) {
     id: summary.id ?? crypto.randomUUID(),
     title: summary.title ?? '新对话',
     draft: '',
+    image: null,
+    readingImage: false,
     entries: [],
     revision: summary.revision ?? 0,
     loaded: !summary.revision,
@@ -116,7 +123,7 @@ function conversationFrom(summary = {}) {
 
 function newConversation() {
   searchHistory.value = '';
-  const empty = conversations.find((conversation) => !conversation.revision && !conversation.pending && !conversation.draft);
+  const empty = conversations.find((conversation) => !conversation.revision && !conversation.pending && !conversation.draft && !conversation.image && !conversation.readingImage);
   if (empty) return selectConversation(empty);
   const conversation = conversationFrom();
   conversations.unshift(conversation);
@@ -158,7 +165,8 @@ async function restoreHistory() {
     const known = new Set(conversations.map((conversation) => conversation.id));
     const saved = result.conversations.filter(({ id }) => !known.has(id)).map(conversationFrom);
     conversations.push(...saved);
-    if (saved.length && active === initial && !initial.revision && !initial.pending && !initial.draft) {
+    if (saved.length && active === initial && !initial.revision && !initial.pending && !initial.draft &&
+        !initial.image && !initial.readingImage) {
       conversations.splice(conversations.indexOf(initial), 1);
       selectConversation(saved[0], { closeNavigation: false });
     } else {
@@ -227,6 +235,16 @@ function messageNode(entry, index) {
   article.append(messageMeta(user, entry.model), body);
   if (user) {
     body.textContent = entry.content;
+    if (entry.image_name) {
+      const attachment = element('span', 'chat-image-name', entry.image_name);
+      if (entry.image_preview) {
+        const image = element('img', 'chat-image');
+        image.src = entry.image_preview;
+        image.alt = entry.image_name;
+        body.prepend(image);
+      }
+      body.append(attachment);
+    }
     if (Number.isInteger(index) && window.personalUI && entry.content.length <= 650) {
       const save = element('button', 'copy-button memory-candidate-button', '存为记忆候选');
       save.type = 'button';
@@ -315,7 +333,9 @@ function renderMessages() {
     messages.append(element('p', 'history-state', '正在读取聊天记录…'));
   }
   if (active.pending) {
-    messages.append(messageNode({ role: 'user', content: active.pending.question }));
+    const image = active.pending.image;
+    messages.append(messageNode({ role: 'user', content: active.pending.question,
+      image_name: image?.name, image_preview: image?.preview }));
     const pending = element('article', 'message message-pending');
     const body = element('div', 'message-body');
     body.append(element('span', 'pulse'), active.pending.rag ? '正在检索知识库并核对证据…'
@@ -328,7 +348,10 @@ function renderMessages() {
 
 function updateComposer() {
   const model = models.get(modelSelect.value);
-  sendButton.disabled = generating || !active.loaded || active.loading || active.deleting || !model || !prompt.value.trim();
+  const unavailable = generating || !active.loaded || active.loading || active.deleting || active.readingImage || !model;
+  sendButton.disabled = unavailable || (!prompt.value.trim() && !active.image);
+  imageButton.disabled = unavailable;
+  imageButton.title = model?.vision ? '添加图片' : '请选择支持图片的模型';
   modelSelect.disabled = generating || models.size === 0;
   think.disabled = !model?.thinking;
   think.checked = !think.disabled && thinkingPreference;
@@ -347,11 +370,20 @@ function render() {
   exportButton.disabled = active.deleting;
   deleteButton.hidden = !persistentHistory;
   deleteButton.disabled = generating || active.deleting;
+  const image = active.pending ? null : active.image;
+  imagePreview.hidden = !image;
+  if (image) {
+    imageThumbnail.src = image.preview;
+    imageName.textContent = image.name;
+  } else {
+    imageThumbnail.removeAttribute('src');
+    imageName.textContent = '';
+  }
   updateComposer();
 }
 
 function modelLabel(name = '') {
-  return name.endsWith(':latest') ? name.slice(0, -7) : name;
+  return models.get(name)?.label ?? (name.endsWith(':latest') ? name.slice(0, -7) : name);
 }
 
 function updateModels(installed, defaultModel, status) {
@@ -362,7 +394,7 @@ function updateModels(installed, defaultModel, status) {
     const selected = models.has(preferredModel) ? preferredModel : defaultModel;
     if (names.join('\n') !== previousNames.join('\n')) {
       modelSelect.replaceChildren(...installed.map((model) => {
-        const option = element('option', '', modelLabel(model.name));
+        const option = element('option', '', modelLabel(model.name) + (model.vision ? ' · 支持图片' : ''));
         option.value = model.name;
         return option;
       }));
@@ -383,6 +415,35 @@ function updateModelControls() {
   updateComposer();
 }
 
+async function encodeChatImage(file) {
+  if (file.type ? !['image/png', 'image/jpeg', 'image/webp'].includes(file.type) : !/\.(png|jpe?g|webp)$/i.test(file.name)) {
+    throw new Error('请选择 PNG、JPEG 或 WebP 图片。');
+  }
+  if (file.size > 12 * 1024 * 1024) throw new Error('请选择小于 12 MB 的原图。');
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    throw new Error('无法读取这张图片，请选择 PNG、JPEG 或 WebP 图片。');
+  }
+  try {
+    const scale = Math.min(1, 1920 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#ffffff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const preview = canvas.toDataURL('image/jpeg', 0.92);
+    const data = preview.slice('data:image/jpeg;base64,'.length);
+    if (!data || data.length > 4 * 1024 * 1024) throw new Error('这张图片压缩后仍然太大，请裁小后重试。');
+    return { name: file.name, data, preview };
+  } finally {
+    bitmap.close();
+  }
+}
+
 async function refreshStatus() {
   const status = document.querySelector('#status');
   const statusText = document.querySelector('#status-text');
@@ -394,7 +455,8 @@ async function refreshStatus() {
     const installed = info.models ?? (info.status === 'ready' ? [{ name: info.model, tools: true, thinking: true }] : []);
     updateModels(installed, info.model, info.status);
     status.dataset.state = info.status;
-    statusText.textContent = { ready: 'Ollama 已连接', offline: 'Ollama 未连接', missing: '没有本地聊天模型' }[info.status];
+    statusText.textContent = { ready: info.ollama_online === false ? '本地优化版可用' : 'Ollama 已连接',
+      offline: 'Ollama 未连接', missing: '没有本地聊天模型' }[info.status];
     const historyNote = document.querySelector('#history-note');
     historyNote.textContent = persistentHistory && profile.reusable ? '对话历史保存在本机' : '对话在当前页面可见';
     deleteButton.hidden = !persistentHistory;
@@ -408,10 +470,16 @@ async function refreshStatus() {
 
 async function sendMessage(event) {
   event.preventDefault();
-  const question = prompt.value.trim();
+  const image = active.image;
+  const question = prompt.value.trim() || (image ? '请描述这张图片，并列出能清楚读到的关键信息。' : '');
   const model = models.get(modelSelect.value);
-  if (!question || !model || generating || !active.loaded || active.loading || active.deleting) return;
+  if (!question || !model || generating || !active.loaded || active.loading || active.deleting || active.readingImage) return;
   const rag = window.knowledgeUI?.scope();
+  if (image && (!model.vision || rag)) {
+    active.error = rag ? '请切回普通对话后发送图片。' : '请先在顶部选择支持图片的模型。';
+    render();
+    return;
+  }
   if (rag && question.length > 2500) {
     active.error = '知识问答的问题最多 2500 个字符。';
     render();
@@ -421,7 +489,7 @@ async function sendMessage(event) {
   const conversation = active;
   const thinking = model.thinking && think.checked;
   generating = true;
-  conversation.pending = { question, thinking, model: model.name, rag };
+  conversation.pending = { question, thinking, model: model.name, rag, image };
   conversation.draft = '';
   conversation.error = '';
   render();
@@ -434,6 +502,7 @@ async function sendMessage(event) {
       body: JSON.stringify({
         session: conversation.id, message: question, revision: conversation.revision, think: thinking, model: model.name,
         ...(rag ? { rag } : {}),
+        ...(image ? { image: { name: image.name, data: image.data } } : {}),
       }),
     });
     const result = await response.json();
@@ -441,8 +510,12 @@ async function sendMessage(event) {
       throw new Error('已加载最新对话。请核对后重新发送。');
     }
     if (!response.ok) throw new Error(result.error);
+    if (image) {
+      for (const entry of conversation.entries) delete entry.image_preview;
+      conversation.image = null;
+    }
     conversation.entries.push(
-      { role: 'user', content: question },
+      { role: 'user', content: question, ...(image ? { image_name: image.name, image_preview: image.preview } : {}) },
       { role: 'assistant', content: result.answer, tools: result.tools, model: result.model ?? model.name, rag: result.rag,
         memory_used: result.memory_used, memory_candidate: result.memory_candidate, approval_id: result.approval_id,
         tool_trace: result.tool_trace },
@@ -472,7 +545,8 @@ function exportConversation() {
       const candidate = entry.rag.candidates.find(item => item.id === id);
       return candidate ? `[${number}] ${candidate.name} · ${candidate.location} · v${candidate.version}` : '';
     }).filter(Boolean).join('\n') ?? '';
-    return `## ${role}\n\n${entry.content}${references ? '\n\n' + references : ''}`;
+    const attachment = entry.image_name ? `\n\n图片 · ${entry.image_name}` : '';
+    return `## ${role}\n\n${entry.content}${attachment}${references ? '\n\n' + references : ''}`;
   })].join('\n\n');
   const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
   const link = document.createElement('a');
@@ -526,6 +600,37 @@ themeButton.addEventListener('click', () => {
 modelSelect.addEventListener('change', () => {
   preferredModel = modelSelect.value;
   updateModelControls();
+});
+imageButton.addEventListener('click', () => {
+  if (!models.get(modelSelect.value)?.vision || window.knowledgeUI?.scope()) {
+    active.error = window.knowledgeUI?.scope() ? '请切回普通对话后添加图片。' : '请先在顶部选择支持图片的模型。';
+    render();
+    return;
+  }
+  imageInput.click();
+});
+imageInput.addEventListener('change', async () => {
+  const file = imageInput.files[0];
+  imageInput.value = '';
+  if (!file) return;
+  const conversation = active;
+  conversation.readingImage = true;
+  updateComposer();
+  try {
+    conversation.image = await encodeChatImage(file);
+    conversation.error = '';
+  } catch (failure) {
+    conversation.error = failure.message;
+  } finally {
+    conversation.readingImage = false;
+    if (conversation === active) render();
+  }
+});
+document.querySelector('#remove-chat-image').addEventListener('click', () => {
+  active.image = null;
+  active.error = '';
+  render();
+  imageButton.focus();
 });
 think.addEventListener('change', () => {
   thinkingPreference = think.checked;

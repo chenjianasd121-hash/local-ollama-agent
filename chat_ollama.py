@@ -5,10 +5,13 @@ from dataclasses import dataclass
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from qlora_runtime import AdapterSession, MODEL as ADAPTER_MODEL
+
 
 DEFAULT_MODEL = "qwen3.5:4b"
 OLLAMA_URL = "http://127.0.0.1:11434"
 ACTIVE_USAGE = ContextVar("active_chat_usage", default=None)
+ACTIVE_ADAPTER = ContextVar("active_chat_adapter", default=None)
 
 
 @dataclass
@@ -32,7 +35,22 @@ def capture_chat_usage():
         ACTIVE_USAGE.reset(scope)
 
 
+@contextmanager
+def use_local_adapter(configuration):
+    if configuration is None:
+        yield
+        return
+    with AdapterSession(configuration) as worker:
+        scope = ACTIVE_ADAPTER.set(worker)
+        try:
+            yield
+        finally:
+            ACTIVE_ADAPTER.reset(scope)
+
+
 def request_ollama(path: str, payload: dict | None = None, *, timeout: float = 120) -> dict:
+    if path == "/api/embed" and payload is not None and ACTIVE_ADAPTER.get() is not None:
+        payload = {**payload, "keep_alive": 0}
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     request = Request(f"{OLLAMA_URL}{path}", data=data, headers={"Content-Type": "application/json"})
     with urlopen(request, timeout=timeout) as response:
@@ -66,7 +84,13 @@ def send_chat(
     usage = ACTIVE_USAGE.get()
     if usage is not None:
         usage.calls += 1
-    response = request_ollama("/api/chat", payload, timeout=timeout)
+    worker = ACTIVE_ADAPTER.get()
+    if worker is not None and model == ADAPTER_MODEL:
+        response = worker.chat(payload, timeout)
+    else:
+        if worker is not None:
+            payload["keep_alive"] = 0
+        response = request_ollama("/api/chat", payload, timeout=timeout)
     if usage is not None:
         counts = [response.get(field) for field in ("prompt_eval_count", "eval_count")]
         if all(type(count) is int and count >= 0 for count in counts):

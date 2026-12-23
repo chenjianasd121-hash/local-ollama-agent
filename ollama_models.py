@@ -15,9 +15,16 @@ class LocalModel:
     tools: bool
     think_on: bool | str | None = None
     think_off: bool | str | None = None
+    label: str | None = None
+    vision: bool = False
 
     def describe(self) -> dict:
-        return {"name": self.name, "tools": self.tools, "thinking": self.think_on is not None}
+        description = {"name": self.name, "tools": self.tools, "thinking": self.think_on is not None}
+        if self.label:
+            description["label"] = self.label
+        if self.vision:
+            description["vision"] = True
+        return description
 
 
 def describe_model(name: str, info: dict) -> LocalModel | None:
@@ -26,7 +33,7 @@ def describe_model(name: str, info: dict) -> LocalModel | None:
         return None
 
     if "thinking" not in capabilities:
-        return LocalModel(name, "tools" in capabilities)
+        return LocalModel(name, "tools" in capabilities, vision="vision" in capabilities)
 
     values = (info.get("thinking") or {}).get("values", [False, True])
     levels = [value for value in values if isinstance(value, str)]
@@ -35,7 +42,7 @@ def describe_model(name: str, info: dict) -> LocalModel | None:
     if levels:
         off = "low" if "low" in levels else levels[0]
         on = "high" if "high" in levels else levels[-1]
-    return LocalModel(name, "tools" in capabilities, on, off)
+    return LocalModel(name, "tools" in capabilities, on, off, vision="vision" in capabilities)
 
 
 class ModelCatalog:

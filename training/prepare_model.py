@@ -14,6 +14,7 @@ REVISION = "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a"
 HOST = "https://huggingface.co"
 FILES = (
     "config.json", "generation_config.json", "tokenizer_config.json", "tokenizer.json", "chat_template.jinja",
+    "preprocessor_config.json", "video_preprocessor_config.json",
     "model.safetensors.index.json", "model.safetensors-00001-of-00002.safetensors",
     "model.safetensors-00002-of-00002.safetensors", "LICENSE",
 )
@@ -60,7 +61,8 @@ def main():
     target.mkdir(exist_ok=True)
     selected = [name for name in FILES if name in members]
     required = {"config.json", "tokenizer.json", "tokenizer_config.json", "model.safetensors.index.json",
-                "model.safetensors-00001-of-00002.safetensors", "model.safetensors-00002-of-00002.safetensors"}
+                "model.safetensors-00001-of-00002.safetensors", "model.safetensors-00002-of-00002.safetensors",
+                "preprocessor_config.json", "video_preprocessor_config.json"}
     if not required.issubset(selected):
         raise RuntimeError("The official snapshot is missing required files")
     print(f"Model: {BASE}@{REVISION}", flush=True)

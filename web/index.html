@@ -87,10 +87,17 @@
         <footer class="composer-area content-width">
           <p class="error" id="error" role="alert" hidden></p>
           <form class="composer" id="chat-form">
+            <div id="chat-attachment" class="chat-attachment" aria-label="待发送图片" hidden>
+              <img id="chat-attachment-preview" alt="">
+              <span id="chat-attachment-name"></span>
+              <button type="button" id="remove-chat-image" class="copy-button">移除图片</button>
+            </div>
             <label class="visually-hidden" for="prompt">输入消息</label>
             <textarea id="prompt" rows="1" maxlength="12000" placeholder="给本地助手发消息…"></textarea>
             <div class="composer-actions">
               <div class="composer-options">
+                <input type="file" id="chat-image" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" hidden>
+                <button type="button" class="rag-button scope-button" id="add-chat-image" aria-label="添加图片" title="添加图片">图片</button>
                 <label class="thinking-control"><input id="think" type="checkbox"><span class="thinking-chip"><span class="icon icon-spark" aria-hidden="true"></span><span>深度思考</span></span></label>
                 <button type="button" class="rag-button scope-button" id="rag-scope">知识问答</button>
               </div>

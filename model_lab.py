@@ -5,6 +5,7 @@ import subprocess
 from urllib.error import URLError
 
 from chat_ollama import request_ollama
+from qlora_runtime import LABEL as ADAPTER_LABEL, MODEL as ADAPTER_MODEL
 
 
 PATH = "/api/model-lab"
@@ -23,12 +24,12 @@ def hardware():
         return None
 
 
-def inventory(default):
+def inventory(default, adapter=None):
     try:
         installed = request_ollama("/api/tags", timeout=3)["models"]
         version = request_ollama("/api/version", timeout=3)["version"]
     except (URLError, TimeoutError, OSError, ValueError, KeyError):
-        return {"models": [], "ollama": None, "status": "offline", "gpu": hardware(), "default": default}
+        installed, version = [], None
     models = []
     for item in installed:
         details = item.get("details") or {}
@@ -42,7 +43,13 @@ def inventory(default):
         models.append({"name": name, "kind": kind, "format": details.get("format"),
                        "quantization": details.get("quantization_level"), "bytes": item.get("size"),
                        "parent": parent, "family": details.get("family")})
-    return {"models": models, "ollama": version, "status": "ready", "gpu": hardware(), "default": default}
+    if adapter:
+        models.append({"name": ADAPTER_MODEL, "label": ADAPTER_LABEL, "kind": "local",
+                       "format": "PEFT / Safetensors", "quantization": "NF4",
+                       "parent": "Qwen/Qwen3.5-4B", "engine": "Transformers",
+                       "bytes": None, "vision": adapter.vision_base is not None})
+    return {"models": models, "ollama": version, "status": "ready" if version or models else "offline",
+            "gpu": hardware(), "default": default}
 
 
 def read_report(path):
@@ -79,5 +86,5 @@ def served(handler, method):
     elif handler.path.endswith("/report"):
         handler.send_json(200, {"report": read_report(handler.server.model_report)})
     else:
-        handler.send_json(200, inventory(handler.server.model))
+        handler.send_json(200, inventory(handler.server.model, handler.server.adapter))
     return True

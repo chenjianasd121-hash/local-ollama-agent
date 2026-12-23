@@ -11,13 +11,15 @@ from urllib.error import HTTPError, URLError
 from agent_tools import ToolRun, ToolStore
 from automation import AutomationService
 from automation_api import served as serve_automation
-from chat_ollama import capture_chat_usage
+from chat_images import MAX_IMAGE_ENCODED, chat_image
+from chat_ollama import capture_chat_usage, use_local_adapter
 from conversation_store import Conversation, ConversationStore, default_data_dir
 from local_agent import execute_tool, run_agent
 from model_lab import served as serve_models
-from ollama_models import ModelCatalog, model_tag
+from ollama_models import LocalModel, ModelCatalog, model_tag
 from personal_api import asks_to_remember, maybe_propose, served as serve_personal
 from personal_store import PersonalError, PersonalStore
+from qlora_runtime import AdapterConfig, LABEL as ADAPTER_LABEL, MODEL as ADAPTER_MODEL
 from rag_api import scope_from, served as serve_rag
 from rag_service import DEFAULT_EMBED_MODEL, RagService
 from rag_store import RagError
@@ -44,6 +46,7 @@ IDENTIFIER = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 CONVERSATIONS_PATH = "/api/conversations"
 CONFLICT = {"error": "对话已更新，请加载最新记录后重试。"}
 STORAGE_ERROR = {"error": "目前无法访问本机聊天记录，请稍后重试。"}
+MAX_TEXT_REQUEST = 80_000
 
 
 class ChatServer(ThreadingHTTPServer):
@@ -51,6 +54,12 @@ class ChatServer(ThreadingHTTPServer):
         self.model = model
         self.catalog = ModelCatalog()
         directory = data_dir if data_dir is not None else default_data_dir()
+        self.adapter = AdapterConfig.load(directory)
+        self.adapter_model = (
+            LocalModel(ADAPTER_MODEL, tools=True, think_off=False, label=ADAPTER_LABEL,
+                       vision=self.adapter.vision_base is not None)
+            if self.adapter else None
+        )
         self.store = ConversationStore(directory)
         self.model_report = directory / "model-lab-report.json"
         self.generation = Lock()
@@ -95,7 +104,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'")
         self.end_headers()
         try:
             self.wfile.write(payload)
@@ -131,17 +140,24 @@ class ChatHandler(BaseHTTPRequestHandler):
             self.send_body(200, (ASSETS / file).read_bytes(), content_type)
         elif self.path == "/api/status":
             requested = model_tag(self.server.model)
+            engine = {}
             try:
                 installed = self.server.catalog.installed()
             except (URLError, TimeoutError, OSError, ValueError):
-                self.send_json(200, {"model": requested, "models": [], "status": "offline", "history": True})
-                return
+                if self.server.adapter_model is None:
+                    self.send_json(200, {"model": requested, "models": [], "status": "offline", "history": True})
+                    return
+                installed = {}
+                engine["ollama_online"] = False
+            if self.server.adapter_model is not None:
+                installed = {**installed, ADAPTER_MODEL: self.server.adapter_model}
             default = requested if requested in installed else next(iter(installed), requested)
             self.send_json(200, {
                 "model": default,
                 "models": [model.describe() for model in installed.values()],
                 "status": "ready" if installed else "missing",
                 "history": True,
+                **engine,
             })
         elif self.path == CONVERSATIONS_PATH or self.path.startswith(f"{CONVERSATIONS_PATH}/"):
             key = self.conversation_key()
@@ -213,9 +229,11 @@ class ChatHandler(BaseHTTPRequestHandler):
 
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 80_000:
+            if not 0 < length <= MAX_TEXT_REQUEST + MAX_IMAGE_ENCODED:
                 raise ValueError
             body = json.loads(self.rfile.read(length))
+            if length > MAX_TEXT_REQUEST and "image" not in body:
+                raise ValueError
             session = body["session"]
             question = body["message"].strip()
             revision = body["revision"]
@@ -237,13 +255,24 @@ class ChatHandler(BaseHTTPRequestHandler):
         except (AttributeError, KeyError, TypeError, ValueError):
             self.send_json(400, {"error": "请输入 1 到 12000 字符的消息。"})
             return
+        image = None
+        if "image" in body:
+            if rag_scope is not None:
+                self.send_json(400, {"code": "image_in_rag", "error": "请切回普通对话后发送图片。"})
+                return
+            try:
+                image = chat_image(body["image"])
+            except ValueError as error:
+                self.send_json(400, {"code": "invalid_image", "error": str(error)})
+                return
 
         if not self.server.generation.acquire(blocking=False):
             self.send_json(429, {"error": "本地模型正在回答另一条消息，请稍后重试。"})
             return
         try:
-            status, reply = self.answer(profile, session, question, revision, think, name, rag_scope=rag_scope,
-                                        has_profile=bool(self.headers.get("X-Local-Profile")))
+            with use_local_adapter(self.server.adapter):
+                status, reply = self.answer(profile, session, question, revision, think, name, rag_scope=rag_scope,
+                                            has_profile=bool(self.headers.get("X-Local-Profile")), image=image)
         except sqlite3.Error:
             status, reply = 503, STORAGE_ERROR
         finally:
@@ -263,26 +292,30 @@ class ChatHandler(BaseHTTPRequestHandler):
 
     def answer(
         self, profile: str, session: str, question: str, revision: int, think: bool, name: str, *, rag_scope=None,
-        has_profile=False,
+        has_profile=False, image=None,
     ) -> tuple[int, dict]:
         store = self.server.store
         conversation = store.load(profile, session) or Conversation()
         last_input = [question, think, name]
         if rag_scope is not None:
             last_input.append(rag_scope)
+        if image:
+            last_input.append({"image": image.sha256, "name": image.name})
         if conversation.revision != revision:
             if conversation.revision == revision + 1 and conversation.last_input == last_input:
                 return 200, conversation.last_reply
             return 409, CONFLICT
 
         try:
-            model = self.server.catalog.installed().get(name)
+            model = self.server.adapter_model if name == ADAPTER_MODEL and self.server.adapter_model else self.server.catalog.installed().get(name)
             if model is None:
                 return 400, {"error": "所选模型不在本地聊天模型列表中，请重新选择。"}
+            if image and not model.vision:
+                return 400, {"code": "vision_required", "error": "请选择支持图片的模型，例如 qwen3.5:4b。"}
             saved_history = conversation.history
             if name != conversation.model:
                 saved_history = [
-                    {key: value for key, value in message.items() if key in {"role", "content", "_memory_refs", "_memory_capture"}}
+                    {key: value for key, value in message.items() if key in {"role", "content", "images", "_memory_refs", "_memory_capture"}}
                     for message in saved_history
                     if message["role"] in {"user", "assistant"} and not message.get("tool_calls")
                 ]
@@ -301,9 +334,13 @@ class ChatHandler(BaseHTTPRequestHandler):
                     history, selected, dependencies = self.server.personal.memory_snapshot(profile, saved_history, question)
                 else:
                     history = [item for item in saved_history if not item.get("_memory_refs") and not item.get("_memory_capture")]
+                if image or not model.vision:
+                    history = [{key: value for key, value in item.items() if key != "images"} for item in history]
                 start = len(history)
                 options = {"model": name, "think": thinking, "history": history,
                            "tools_enabled": model.tools, "tool_think": model.think_off}
+                if image:
+                    options["image"] = image.data
                 if self.server.tools and model.tools and has_profile:
                     tool_run = ToolRun(self.server.tools, profile, question, execute_tool)
                     options["tool_run"] = tool_run
@@ -353,6 +390,8 @@ class ChatHandler(BaseHTTPRequestHandler):
                 missing = "、".join(report["missing"]) or "无"
                 answer = f"**已匹配的技能**\n{matched}\n\n**经历中尚未提供证据的技能**\n{missing}"
                 new_turn[-1] = {"role": "assistant", "content": answer}
+        if image:
+            saved_history = [{key: value for key, value in item.items() if key != "images"} for item in saved_history]
         for message in new_turn:
             sanitized = {key: value for key, value in message.items() if key != "thinking"}
             if dependencies:
@@ -378,7 +417,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         if revision == 0:
             conversation.title = " ".join(question.split())[:36]
         conversation.entries.extend((
-            {"role": "user", "content": question},
+            {"role": "user", "content": question, **({"image_name": image.name} if image else {})},
             {"role": "assistant", "content": answer, "tools": list(tools), "model": name, **extra},
         ))
         if not store.save(profile, session, revision, conversation):

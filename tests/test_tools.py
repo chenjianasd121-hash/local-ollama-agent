@@ -122,6 +122,24 @@ class ToolsTests(unittest.TestCase):
         self.assertEqual(self.approvals()[ident]["status"], "pending")
         return ident
 
+    def test_task_validation_can_be_retried_and_unsubmitted_tasks_are_reported(self):
+        missing = tool_call("create_task", title=TASK["title"])
+        with self.server():
+            with patch("local_agent.send_chat", side_effect=[missing, tool_call("create_task", **TASK)]):
+                status, result = self.chat("请创建一个任务，名为准备温差提醒。")
+            self.assertEqual(status, 200, result)
+            self.assertEqual(self.approvals()[result["approval_id"]]["status"], "pending")
+            self.assertEqual(self.task_list(), [])
+
+            falsely_claimed = {"role": "assistant", "content": "任务已创建。"}
+            with patch("local_agent.send_chat", side_effect=[missing, falsely_claimed]):
+                status, result = self.chat("请创建一个新任务。", session=str(uuid4()))
+            self.assertEqual(status, 200, result)
+            self.assertIn("任务未提交审批", result["answer"])
+            self.assertNotIn("任务已创建", result["answer"])
+            self.assertNotIn("approval_id", result)
+            self.assertEqual(self.task_list(), [])
+
     def test_multi_tool_chain_persists_and_approval_creates_one_exact_task(self):
         prior_task = {**TASK, "title": "原有任务"}
         calls = []
