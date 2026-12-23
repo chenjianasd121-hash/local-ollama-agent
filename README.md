@@ -1,4 +1,25 @@
-# 本地 LLM、工作流与 Agent 实战
+# Local Ollama Agent · 个人 AI 工作台
+
+基于 Python、SQLite 和 Ollama 的本机 Agent。支持多知识库检索与原文引用、工具调用和权限审批、带单位的计算、PDF/Word 报告、长期记忆、定时任务与执行追踪。日常使用只需要本地推理模型和嵌入模型。图片问答取决于所选模型，QLoRA 训练与接入可按需配置。
+
+## Windows 快速启动
+
+安装 Git、Python 3.10 或更新版本和 Ollama。打开 PowerShell，执行下面的命令。初次准备会安装网页依赖，并在缺少时下载本机模型。
+
+```powershell
+git clone https://github.com/chenjianasd121-hash/local-ollama-agent.git
+cd local-ollama-agent
+.\start-agent.cmd -Prepare -Model qwen3.5:4b
+```
+
+打开 [本地工作台](http://127.0.0.1:8767/)。后续启动可去掉 `-Prepare`。要复现完整的报告流程，使用仓库附带的模拟资料。[演示与截图](docs/DEMO.md)
+
+| 资料 | 内容 |
+| --- | --- |
+| [架构](docs/ARCHITECTURE.md) · [接口](docs/API.md) | 请求路由、检索、工作流状态、模型调用和 SQLite 持久化 |
+| [演示](docs/DEMO.md) · [测试报告](docs/TEST_REPORT.md) | 模拟资料、浏览器验收、实测证据和复现命令 |
+| [模型接入](docs/model-setup.md) · [QLoRA 训练](training/README.md) · [模型评测](docs/MODEL_REPORT.md) | 本地与授权云接入说明、适配器训练流程和独立对照 |
+| [进度](docs/PROGRESS.md) · [更新记录](CHANGELOG.md) · [权限说明](docs/SECURITY.md) | 当前交付范围、历史变更和本机数据边界 |
 
 ## 在对话里查库、计算和生成文件
 
@@ -12,9 +33,9 @@
 
 ## 第二轮升级 · 自动路由与执行追踪
 
-聊天 API 支持 `route: "auto"`，可以直接回答、查询当前工作区知识库、交给工具处理或请用户澄清。带来源的回答沿用原有文档版本、定位和引用校验。执行记录保存在本机，按工作区查阅。现有网页继续使用手动模式。[请求示例与 Trace API](docs/API.md#自动路由和执行追踪) · [实测报告](docs/TEST_REPORT.md#第二轮--请求追踪与-agentic-rag)
+聊天 API 支持 `route: "auto"`，可以直接回答、查询当前工作区知识库、交给工具处理或请用户澄清。带来源的回答沿用原有文档版本、定位和引用校验。执行记录保存在本机，按工作区查阅。网页可切换自动识别和手动模式。[请求示例与 Trace API](docs/API.md#自动路由和执行追踪) · [实测报告](docs/TEST_REPORT.md#第二轮--请求追踪与-agentic-rag)
 
-这个项目以本地求职助手为例，把 Qwen 模型调用、结构化技能提取、岗位对照工作流、工具调用和个人知识库放在同一个项目里。Python 核心使用标准库连接本机 Ollama，PDF 和 Word 解析使用独立依赖。
+Python 核心使用标准库连接本机 Ollama，PDF 和 Word 解析使用独立依赖。
 
 ## 第五阶段 · 模型管理与评测
 
@@ -219,7 +240,7 @@ Agent 执行时由 `local_agent.py` 的 `SYSTEM_PROMPT` 提供工具使用规则
 
 ## 分享和验证
 
-源码、`Modelfile`、本教程和两份虚构知识库样例可用于分享。`.gitignore` 会忽略后来放入 `knowledge/` 的其他文件、SQLite 数据库、模型权重和常见本机配置。提交前用 `git status` 核对实际暂存的文件。
+仓库包含源码、`Modelfile`、安装说明、演示资料和测试脚本。模型权重和适配器由使用者本地准备。聊天、知识库、训练输出和生成报告保存在各自的本地目录。`.gitignore` 会忽略常见配置、数据库和验收输出目录。
 
 运行本机回归测试。测试使用临时数据库和模拟模型接口，在没有 Ollama 时也能运行。
 

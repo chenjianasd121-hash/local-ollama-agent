@@ -14,7 +14,7 @@
 
 本机 MCP 示例通过 UTF-8 stdio 完成初始化、工具发现与调用，只提供字符统计。它在现有工具注册表中默认停用。Skills 目录只包含随仓库分发的手册，工作区可单独启停。当前报告 Skill 读取手册中的清单，使用已有固定权限和活动来源校验。[MCP stdio 规范](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports) · [MCP 工具规范](https://modelcontextprotocol.io/specification/2025-06-18/server/tools)
 
-## 第二轮升级 · P0/P1
+## 第二轮升级 · P0/P1 设计基线
 
 `POST /api/chat` 先通过统一路由决定直接聊天、检索、工具任务、混合请求或澄清。`route: "auto"` 根据本轮意图信号、当前工作区可见库及上一轮授权范围选路。原网页请求继续走已有模式。普通聊天不携带工具。现有知识报告类型可直接提交持久化工作流，其余混合请求继续返回查证结果。
 
@@ -22,11 +22,11 @@
 
 独立的 `request_traces.sqlite3` 保存聊天、检索 API 和审批决策的执行元数据。请求保持回环访问，通过现有工作区标识查询。模型调用和索引仍共享现有生成锁。回退代码可保留追踪库和现有四个数据文件。
 
-参考 Ragent 的 `StreamChatPipeline`、`MultiQuestionRewriteService` 和 `infra-ai` 的链路划分。此轮自行实现 Python 路由与 SQLite 追踪，沿用本项目的 RRF。动态 ReAct、MCP、会话压缩及模型容错仍在后续计划。小规模基线暂未显示引入独立重排模型的收益，SQLite 和现有模型环境满足本阶段验证。[Ragent 源码及许可证](https://github.com/nageoffer/ragent)
+参考 Ragent 的 `StreamChatPipeline`、`MultiQuestionRewriteService` 和 `infra-ai` 的链路划分。此轮自行实现 Python 路由与 SQLite 追踪，沿用本项目的 RRF。后续已接入受限知识工作流、只读 MCP 示例、历史上下文预算及本机备用模型。小规模基线暂未显示引入独立重排模型的收益。SQLite 和现有模型环境满足本阶段验证。[Ragent 源码及许可证](https://github.com/nageoffer/ragent)
 
 核查日期为 2026-12-22（本机时间）。本文件记录项目基线和分阶段实施的架构。最新交付状态见 [PROGRESS.md](PROGRESS.md)。
 
-## 1. 现有项目
+## 1. 升级前项目基线
 
 分阶段升级从完成聊天界面改版后的提交开始。文档中的运行命令均以仓库根目录为起点。[基线提交](https://github.com/chenjianasd121-hash/local-ollama-agent/commit/c9bddd647df5c61d9aaa2e3e25f6d62b62e52f47)
 

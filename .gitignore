@@ -14,6 +14,7 @@ adapter_model.bin
 qlora-runtime.json
 model-lab-report.json
 official-checkpoint.json
+/test-output/
 
 # Generated and private documents
 *.pdf
