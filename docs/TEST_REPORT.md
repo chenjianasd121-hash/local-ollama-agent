@@ -1,5 +1,9 @@
 # 平台测试报告
 
+## Windows 一键启动兼容性
+
+从 GitHub `main` 克隆，在包含三个 Python 可执行路径的 Windows PowerShell 环境运行 `start-agent.cmd -Prepare -Model qwen3.5:4b`。原启动器把多个路径一起交给调用运算符，首次创建虚拟环境失败。修复后保留相同 PATH，从独立副本创建干净的虚拟环境、安装依赖并启动。验收使用隔离的应用数据目录和回环端口，复用已安装的 Ollama 和模型。
+
 ## 对话知识报告与联网资料搜索
 
 使用独立数据目录、回环端口和 Edge 配置。实际模型为 Ollama 的 `qwen3.5:4b`，实际嵌入模型为 `qwen3-embedding:0.6b`。知识库使用明确标记的模拟资料。

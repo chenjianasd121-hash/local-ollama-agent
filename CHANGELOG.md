@@ -1,5 +1,9 @@
 # 版本记录
 
+## Windows 一键启动兼容性修复
+
+- Windows 的 PATH 包含多个 Python 或 Ollama 时，启动器使用 PowerShell 找到的第一个应用程序路径。首次准备时可正常创建虚拟环境。
+
 ## 公开仓库交付整理
 
 - README 汇总 Windows 快速启动、项目能力、架构、接口、模型接入和评测。

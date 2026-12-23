@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $agentPython = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
-$agentOllama = (Get-Command ollama -CommandType Application -ErrorAction Stop).Source
+$agentOllama = (Get-Command ollama -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 
 function Invoke-AgentExecutable {
     param([string]$Executable, [string[]]$Arguments)
@@ -18,7 +18,7 @@ function Invoke-AgentExecutable {
 
 if (-not (Test-Path -LiteralPath $agentPython)) {
     if (-not $Prepare) { throw 'Run start-agent.cmd -Prepare to set up the local environment first.' }
-    $systemPython = (Get-Command python -CommandType Application -ErrorAction Stop).Source
+    $systemPython = (Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     Invoke-AgentExecutable $systemPython @('-m', 'venv', '.venv')
 }
 if ($Prepare) {
