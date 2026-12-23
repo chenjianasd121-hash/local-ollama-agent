@@ -7,6 +7,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from time import time_ns
 
+from chat_documents import DocumentFile
+
 
 def default_data_dir() -> Path:
     if sys.platform == "win32":
@@ -50,9 +52,21 @@ class ConversationStore:
                 )
                 """
             )
+            db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS conversation_documents (
+                    profile TEXT NOT NULL, session TEXT NOT NULL, id TEXT NOT NULL,
+                    filename TEXT NOT NULL, format TEXT NOT NULL, content BLOB NOT NULL,
+                    PRIMARY KEY (profile, session, id),
+                    FOREIGN KEY (profile, session) REFERENCES conversations(profile, session) ON DELETE CASCADE
+                )
+                """
+            )
 
     def connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(self.path, timeout=5)
+        connection = sqlite3.connect(self.path, timeout=5)
+        connection.execute("PRAGMA foreign_keys = ON")
+        return connection
 
     def list_for(self, profile: str) -> list[dict]:
         with closing(self.connect()) as db:
@@ -69,7 +83,7 @@ class ConversationStore:
             ).fetchone()
         return Conversation(**json.loads(row[0])) if row is not None else None
 
-    def save(self, profile: str, session: str, expected: int, conversation: Conversation) -> bool:
+    def save(self, profile: str, session: str, expected: int, conversation: Conversation, *, documents=()) -> bool:
         values = (
             conversation.revision,
             conversation.title,
@@ -91,7 +105,22 @@ class ConversationStore:
                     WHERE profile = ? AND session = ? AND revision = ?""",
                     (*values, expected),
                 )
-            return result.rowcount == 1
+            if result.rowcount != 1:
+                return False
+            if documents:
+                db.executemany(
+                    "INSERT INTO conversation_documents (profile, session, id, filename, format, content) VALUES (?, ?, ?, ?, ?, ?)",
+                    [(profile, session, item.id, item.filename, item.format, item.content) for item in documents],
+                )
+            return True
+
+    def get_document(self, profile: str, session: str, ident: str) -> DocumentFile | None:
+        with closing(self.connect()) as db:
+            row = db.execute(
+                "SELECT id, filename, format, content FROM conversation_documents WHERE profile = ? AND session = ? AND id = ?",
+                (profile, session, ident),
+            ).fetchone()
+        return DocumentFile(*row) if row is not None else None
 
     def delete(self, profile: str, session: str) -> None:
         with closing(self.connect()) as db, db:

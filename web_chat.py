@@ -7,10 +7,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock
 from urllib.error import HTTPError, URLError
+from urllib.parse import quote
 
 from agent_tools import ToolRun, ToolStore
 from automation import AutomationService
 from automation_api import served as serve_automation
+from chat_documents import MIME as DOCUMENT_MIME
 from chat_images import MAX_IMAGE_ENCODED, chat_image
 from chat_ollama import capture_chat_usage, use_local_adapter
 from conversation_store import Conversation, ConversationStore, default_data_dir
@@ -44,6 +46,7 @@ FILES = {
 }
 IDENTIFIER = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 CONVERSATIONS_PATH = "/api/conversations"
+DOCUMENT_PATH = re.compile(rf"{CONVERSATIONS_PATH}/({IDENTIFIER.pattern})/documents/({IDENTIFIER.pattern})")
 CONFLICT = {"error": "对话已更新，请加载最新记录后重试。"}
 STORAGE_ERROR = {"error": "目前无法访问本机聊天记录，请稍后重试。"}
 MAX_TEXT_REQUEST = 80_000
@@ -98,12 +101,14 @@ class ChatHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args) -> None:
         pass
 
-    def send_body(self, status: int, payload: bytes, content_type: str) -> None:
+    def send_body(self, status: int, payload: bytes, content_type: str, *, filename=None) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        if filename:
+            self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(filename, safe='')}")
         self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'")
         self.end_headers()
         try:
@@ -128,12 +133,31 @@ class ChatHandler(BaseHTTPRequestHandler):
             return None
         return profile, session
 
+    def download_document(self, session, ident):
+        profile = self.headers.get("X-Local-Profile", "")
+        if not IDENTIFIER.fullmatch(profile):
+            self.send_json(400, {"error": "对话标识无效。"})
+            return
+        try:
+            file = self.server.store.get_document(profile, session, ident)
+        except sqlite3.Error:
+            self.send_json(503, STORAGE_ERROR)
+            return
+        if file is None:
+            self.send_json(404, {"error": "这个对话中找不到该文件。"})
+            return
+        self.send_body(200, file.content, DOCUMENT_MIME[file.format], filename=file.filename)
+
     def do_GET(self) -> None:
         if not self.local_request():
             self.send_json(403, {"error": "请从本机浏览器打开聊天页。"})
             return
         if (serve_models(self, "GET") or serve_automation(self, "GET") or serve_tools(self, "GET")
                 or serve_personal(self, "GET") or serve_rag(self, "GET")):
+            return
+        document = DOCUMENT_PATH.fullmatch(self.path)
+        if document:
+            self.download_document(*document.groups())
             return
         if self.path in FILES:
             file, content_type = FILES[self.path]
@@ -409,6 +433,9 @@ class ChatHandler(BaseHTTPRequestHandler):
         extra = {"rag": rag_result} if rag_result is not None else {}
         if tool_run and tool_run.trace:
             extra["tool_trace"] = tool_run.trace
+        documents = tool_run.documents if tool_run else ()
+        if documents:
+            extra["documents"] = [document.describe() for document in documents]
         if approval_id:
             extra["approval_id"] = approval_id
         if selected:
@@ -420,7 +447,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             {"role": "user", "content": question, **({"image_name": image.name} if image else {})},
             {"role": "assistant", "content": answer, "tools": list(tools), "model": name, **extra},
         ))
-        if not store.save(profile, session, revision, conversation):
+        if not store.save(profile, session, revision, conversation, documents=documents):
             return 409, CONFLICT
         if tool_run is not None:
             self.log_tool_run(profile, tool_run, usage, approval_id=approval_id)

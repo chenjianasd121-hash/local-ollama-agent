@@ -228,6 +228,35 @@ function messageMeta(user, model) {
   return meta;
 }
 
+async function saveGeneratedDocument(session, item, button) {
+  button.disabled = true;
+  try {
+    const response = await fetch(`/api/conversations/${session}/documents/${item.id}`, {
+      headers: { 'X-Local-Profile': profile.id },
+    });
+    if (!response.ok) {
+      const failure = await response.json();
+      throw new Error(failure.error || '无法下载文件。');
+    }
+    const href = URL.createObjectURL(await response.blob());
+    const anchor = document.createElement('a');
+    anchor.href = href;
+    anchor.download = item.filename;
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(href), 1000);
+    announcement.textContent = `正在下载 ${item.filename}`;
+  } catch (failure) {
+    if (active.id === session) {
+      active.error = failure.message || '无法下载文件，请稍后重试。';
+      render();
+    }
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function messageNode(entry, index) {
   const user = entry.role === 'user';
   const article = element('article', `message ${user ? 'message-user' : 'message-assistant'}`);
@@ -266,6 +295,19 @@ function messageNode(entry, index) {
           renderInline(body, block);
         }
       }
+    }
+    if (entry.documents?.length) {
+      const attachments = element('div', 'message-documents');
+      const session = active.id;
+      for (const item of entry.documents) {
+        const row = element('div', 'message-document');
+        const download = element('button', 'rag-button', item.format === 'pdf' ? '下载 PDF' : '下载 Word');
+        download.type = 'button';
+        download.addEventListener('click', () => saveGeneratedDocument(session, item, download));
+        row.append(element('span', 'message-document-name', item.filename), download);
+        attachments.append(row);
+      }
+      article.append(attachments);
     }
     const actions = element('div', 'message-actions');
     if (entry.memory_used?.length && window.personalUI) {
@@ -518,7 +560,7 @@ async function sendMessage(event) {
       { role: 'user', content: question, ...(image ? { image_name: image.name, image_preview: image.preview } : {}) },
       { role: 'assistant', content: result.answer, tools: result.tools, model: result.model ?? model.name, rag: result.rag,
         memory_used: result.memory_used, memory_candidate: result.memory_candidate, approval_id: result.approval_id,
-        tool_trace: result.tool_trace },
+        tool_trace: result.tool_trace, documents: result.documents },
     );
     conversation.revision = result.revision;
     if (conversation.revision === 1) conversation.title = question.replace(/\s+/g, ' ').slice(0, 36);

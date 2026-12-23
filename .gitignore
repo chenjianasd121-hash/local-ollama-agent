@@ -15,6 +15,10 @@ qlora-runtime.json
 model-lab-report.json
 official-checkpoint.json
 
+# Generated and private documents
+*.pdf
+*.docx
+
 # Personal notes stay local. The two teaching examples are tracked.
 knowledge/*
 !knowledge/极光任务看板.md

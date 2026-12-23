@@ -132,6 +132,17 @@ def run_agent(
                     results = [f"{item['label']} · {item['summary']}" for item in tool_run.trace if item["status"] == "returned"]
                     answer = "\n".join([*results, f"任务未提交审批。{rejected_task['summary']}"])
                     messages[-1] = {"role": "assistant", "content": answer}
+                if not tool_run.documents:
+                    failed_document = next(
+                        (item for item in reversed(tool_run.trace) if item["name"] == "generate_document" and item["status"] == "failed"),
+                        None,
+                    )
+                    if failed_document:
+                        answer = f"文档未生成。{failed_document['summary']}"
+                        messages[-1] = {"role": "assistant", "content": answer}
+                elif not answer:
+                    answer = "文档已生成，可以在本条回复下下载。"
+                    messages[-1] = {"role": "assistant", "content": answer}
             if not answer:
                 raise ValueError("模型没有返回正文，请换一种方式提问。")
             if sources and not any(source in answer for source in sources):

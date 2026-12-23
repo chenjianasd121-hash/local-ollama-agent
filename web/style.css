@@ -198,6 +198,10 @@ button:disabled { cursor: default; }
 .message-body pre { margin: 9px 0; padding: 13px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); white-space: pre; }
 .message-body code { padding: 1px 4px; border-radius: 4px; background: var(--panel); font: .87em Consolas, "SFMono-Regular", monospace; }
 .message-body pre code { padding: 0; }
+.message-documents { display: grid; gap: 6px; margin: 9px 0 4px 33px; }
+.message-document { display: flex; align-items: center; gap: 8px; width: min(400px, 100%); min-width: 0; padding: 7px 9px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); }
+.message-document-name { flex: 1; min-width: 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.message-document button { flex: none; }
 .message-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: 33px; }
 .tool-chip, .copy-button { min-height: 27px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px; color: var(--muted); background: var(--paper); font-size: 11px; }
 .tool-chip { color: var(--accent); background: var(--tint); border-color: transparent; }

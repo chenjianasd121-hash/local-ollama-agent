@@ -15,6 +15,7 @@ from train_qlora import qlora_model
 
 MAX_CONTEXT = 4096
 MAX_NEW_TOKENS = 384
+DOCUMENT_NEW_TOKENS = 1152
 CALL = re.compile(r"<tool_call>\s*<function=([A-Za-z_][A-Za-z_0-9]*)>(.*?)</function>\s*</tool_call>", re.S)
 PARAMETER = re.compile(r"<parameter=([A-Za-z_][A-Za-z_0-9]*)>\s*(.*?)\s*</parameter>", re.S)
 
@@ -66,11 +67,11 @@ def messages_for(payload):
     return messages
 
 
-def fit_context(messages, encode, token_count):
+def fit_context(messages, encode, token_count, output_budget):
     end_of_system = int(messages[0]["role"] == "system")
     while True:
         inputs = encode(messages)
-        if token_count(inputs) + MAX_NEW_TOKENS <= MAX_CONTEXT:
+        if token_count(inputs) + output_budget <= MAX_CONTEXT:
             return inputs
         # Discard complete earlier exchanges and preserve the current user query.
         next_user = next((i for i in range(end_of_system + 1, len(messages)) if messages[i]["role"] == "user"), None)
@@ -79,14 +80,14 @@ def fit_context(messages, encode, token_count):
         del messages[end_of_system:next_user]
 
 
-def prompt_ids(tokenizer, messages, tools):
+def prompt_ids(tokenizer, messages, tools, output_budget):
     def encode(group):
         rendered = tokenizer.apply_chat_template(
             group, tools=tools, enable_thinking=False, tokenize=False, add_generation_prompt=True,
         )
         return tokenizer(rendered, add_special_tokens=False)["input_ids"]
 
-    return fit_context(messages, encode, len)
+    return fit_context(messages, encode, len, output_budget)
 
 
 class Runner:
@@ -126,6 +127,9 @@ class Runner:
 
     def chat(self, payload):
         messages = messages_for(payload)
+        tools = payload.get("tools") or ()
+        can_generate = any(item["function"]["name"] == "generate_document" for item in tools)
+        output_budget = DOCUMENT_NEW_TOKENS if can_generate else MAX_NEW_TOKENS
         if self.model is None:
             self.load(vision=any(item.get("images") for item in messages))
         if self.processor is not None:
@@ -137,13 +141,15 @@ class Runner:
                     tokenize=True, return_dict=True, return_tensors="pt",
                 )
 
-            inputs = fit_context(visual_messages(messages), encode, lambda group: group["input_ids"].shape[-1]).to("cuda")
+            inputs = fit_context(
+                visual_messages(messages), encode, lambda group: group["input_ids"].shape[-1], output_budget,
+            ).to("cuda")
         else:
-            ids = torch.tensor([prompt_ids(self.tokenizer, messages, payload.get("tools"))], device="cuda")
+            ids = torch.tensor([prompt_ids(self.tokenizer, messages, payload.get("tools"), output_budget)], device="cuda")
             inputs = {"input_ids": ids, "attention_mask": torch.ones_like(ids)}
         length = inputs["input_ids"].shape[-1]
         with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
-            result = self.model.generate(**inputs, generation_config=self.settings)
+            result = self.model.generate(**inputs, generation_config=self.settings, max_new_tokens=output_budget)
         completion = result[0, length:]
         content = self.tokenizer.decode(completion, skip_special_tokens=True)
         return {
