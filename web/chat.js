@@ -16,6 +16,7 @@ const prompt = document.querySelector('#prompt');
 const sendButton = document.querySelector('#send');
 const think = document.querySelector('#think');
 const modelSelect = document.querySelector('#model-select');
+const routeSelect = document.querySelector('#chat-route');
 const imageInput = document.querySelector('#chat-image');
 const imageButton = document.querySelector('#add-chat-image');
 const imagePreview = document.querySelector('#chat-attachment');
@@ -39,6 +40,7 @@ let preferredModel = '';
 let thinkingPreference = false;
 let persistentHistory = false;
 let historyRequested = false;
+let routingAvailable = false;
 
 function getProfile() {
   const fresh = crypto.randomUUID();
@@ -310,6 +312,13 @@ function messageNode(entry, index) {
       article.append(attachments);
     }
     const actions = element('div', 'message-actions');
+    if (entry.route && window.knowledgeUI) actions.append(window.knowledgeUI.routeLabel(entry.route));
+    if (entry.trace_id && window.knowledgeUI) {
+      const details = element('button', 'copy-button', '查看执行详情');
+      details.type = 'button';
+      details.addEventListener('click', () => window.knowledgeUI.showTrace(entry.trace_id, entry.route));
+      actions.append(details);
+    }
     if (entry.memory_used?.length && window.personalUI) {
       const link = element('button', 'copy-button', `记忆参考 · ${entry.memory_used.length} 条`);
       link.type = 'button';
@@ -493,6 +502,9 @@ async function refreshStatus() {
     const response = await fetch('/api/status');
     if (!response.ok) throw new Error();
     const info = await response.json();
+    routingAvailable = info.routing === true;
+    routeSelect.hidden = !routingAvailable;
+    prompt.maxLength = routingAvailable && ['auto', 'rag'].includes(routeSelect.value) ? 2500 : 12000;
     persistentHistory = info.history === true;
     const installed = info.models ?? (info.status === 'ready' ? [{ name: info.model, tools: true, thinking: true }] : []);
     updateModels(installed, info.model, info.status);
@@ -516,14 +528,19 @@ async function sendMessage(event) {
   const question = prompt.value.trim() || (image ? '请描述这张图片，并列出能清楚读到的关键信息。' : '');
   const model = models.get(modelSelect.value);
   if (!question || !model || generating || !active.loaded || active.loading || active.deleting || active.readingImage) return;
-  const rag = window.knowledgeUI?.scope();
+  const route = routeSelect.value;
+  const rag = !routingAvailable || route === 'rag' ? window.knowledgeUI?.scope() : null;
+  if (routingAvailable && route === 'rag' && !rag) {
+    window.knowledgeUI?.chooseScope();
+    return;
+  }
   if (image && (!model.vision || rag)) {
     active.error = rag ? '请切回普通对话后发送图片。' : '请先在顶部选择支持图片的模型。';
     render();
     return;
   }
-  if (rag && question.length > 2500) {
-    active.error = '知识问答的问题最多 2500 个字符。';
+  if ((rag || (routingAvailable && route === 'auto')) && question.length > 2500) {
+    active.error = '自动识别和知识问答最多支持 2500 个字符。长文本可切换到普通聊天或工具任务。';
     render();
     return;
   }
@@ -543,6 +560,7 @@ async function sendMessage(event) {
       headers: { 'Content-Type': 'application/json', 'X-Local-Profile': profile.id },
       body: JSON.stringify({
         session: conversation.id, message: question, revision: conversation.revision, think: thinking, model: model.name,
+        ...(routingAvailable ? { route } : {}),
         ...(rag ? { rag } : {}),
         ...(image ? { image: { name: image.name, data: image.data } } : {}),
       }),
@@ -560,13 +578,13 @@ async function sendMessage(event) {
       { role: 'user', content: question, ...(image ? { image_name: image.name, image_preview: image.preview } : {}) },
       { role: 'assistant', content: result.answer, tools: result.tools, model: result.model ?? model.name, rag: result.rag,
         memory_used: result.memory_used, memory_candidate: result.memory_candidate, approval_id: result.approval_id,
-        tool_trace: result.tool_trace, documents: result.documents },
+        tool_trace: result.tool_trace, documents: result.documents, route: result.route, trace_id: result.trace_id },
     );
     conversation.revision = result.revision;
     if (conversation.revision === 1) conversation.title = question.replace(/\s+/g, ' ').slice(0, 36);
     announcement.textContent = '本地助手已回复。';
     if (result.approval_id) window.toolsUI?.updateCount();
-    if (result.rag && conversation === active) window.knowledgeUI?.showSources(result.rag, null, false);
+    if (rag && result.rag && conversation === active) window.knowledgeUI?.showSources(result.rag, null, false);
   } catch (failure) {
     if (!conversation.draft) conversation.draft = question;
     conversation.error = failure instanceof TypeError ? '无法连接网页服务，请确认服务正在运行。' : failure.message;
@@ -643,9 +661,17 @@ modelSelect.addEventListener('change', () => {
   preferredModel = modelSelect.value;
   updateModelControls();
 });
+routeSelect.addEventListener('change', () => {
+  active.error = '';
+  prompt.maxLength = ['auto', 'rag'].includes(routeSelect.value) ? 2500 : 12000;
+  prompt.placeholder = routeSelect.value === 'rag' ? '向所选知识库提问…' : '给本地助手发消息…';
+  if (routeSelect.value === 'rag') window.knowledgeUI?.chooseScope();
+  render();
+});
 imageButton.addEventListener('click', () => {
-  if (!models.get(modelSelect.value)?.vision || window.knowledgeUI?.scope()) {
-    active.error = window.knowledgeUI?.scope() ? '请切回普通对话后添加图片。' : '请先在顶部选择支持图片的模型。';
+  const scoped = routingAvailable ? routeSelect.value === 'rag' : window.knowledgeUI?.scope();
+  if (!models.get(modelSelect.value)?.vision || scoped) {
+    active.error = scoped ? '请选择自动识别或普通聊天后添加图片。' : '请先在顶部选择支持图片的模型。';
     render();
     return;
   }
@@ -699,6 +725,7 @@ document.addEventListener('keydown', (event) => {
 });
 for (const button of document.querySelectorAll('[data-prompt]')) {
   button.addEventListener('click', () => {
+    if (button.dataset.route) routeSelect.value = button.dataset.route;
     active.draft = button.dataset.prompt;
     prompt.value = active.draft;
     updateComposer();

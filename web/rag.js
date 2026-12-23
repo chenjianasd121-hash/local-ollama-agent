@@ -12,6 +12,12 @@
     models: '模型管理', evaluation: '评测中心' };
   const stateLabels = { queued: '等待处理', parsing: '正在解析', embedding: '正在向量化', ready: '已索引', failed: '处理失败' };
   const modeLabels = { keyword: '关键词检索', vector: '向量检索', hybrid: '混合检索' };
+  const routes = { chat: '普通聊天', rag: '知识问答', agent: '工具任务', mixed: '混合请求', clarify: '需要澄清' };
+  const reasons = { previous_library: '沿用上轮授权的知识库', named_library: '匹配到消息中的库名',
+    only_library: '当前工作区只有一个可用库', ambiguous_library: '需要指定知识库', direct: '直接回答',
+    manual_scope: '使用手动选择的范围', action: '依据任务动作分流', unavailable_previous_library: '上轮知识库不可用' };
+  const statuses = { completed: '完成', fallback: '回退', failed: '失败', waiting: '待审批', approved: '已批准',
+    rejected: '已拒绝' };
   let page = 'chat';
   let libraries = [];
   let libraryId = '';
@@ -455,7 +461,7 @@
     scopeButton.disabled = true;
     try {
       libraries = (await api('libraries')).libraries;
-      const librarySelect = selectBox('知识库', [['', '普通聊天'], ...libraries.filter(item => !item.archived)
+      const librarySelect = selectBox('知识库', [['', '自动识别'], ...libraries.filter(item => !item.archived)
         .map(item => [item.id, item.name])], ragScope?.library_id ?? '');
       const docSelect = selectBox('限定文档', [['', '全部文档']], '');
       const tagSelect = selectBox('限定标签', [['', '全部标签']], '');
@@ -474,7 +480,7 @@
         for (const node of [docSelect, tagSelect, mode, rerank]) node.disabled = true;
         docSelect.replaceChildren(new Option('全部文档', ''));
         tagSelect.replaceChildren(new Option('全部标签', ''));
-        error.textContent = id ? '正在读取文档范围…' : '普通聊天继续使用原有工具和对话历史。';
+        error.textContent = id ? '正在读取文档范围…' : '自动识别会根据本轮提问选择处理路径。';
         if (!id) return;
         try {
           const result = await api(`libraries/${id}/documents`);
@@ -499,7 +505,8 @@
           ragScope = librarySelect.value ? { library_id: librarySelect.value, document_id: docSelect.value,
             tag: tagSelect.value, mode: mode.value, rerank: rerank.checked } : null;
           syncScope();
-          prompt.maxLength = ragScope ? 2500 : 12000;
+          document.querySelector('#chat-route').value = ragScope ? 'rag' : 'auto';
+          prompt.maxLength = 2500;
           prompt.placeholder = ragScope ? '向所选知识库提问…' : '给本地助手发消息…';
         });
       librarySelect.addEventListener('change', () => updateOptions());
@@ -555,6 +562,7 @@
 
   function renderAnswer(body, entry) {
     const numbers = new Map(entry.rag.citations.map(item => [item.number, item.id]));
+    const described = new Set();
     for (const line of entry.content.split('\n\n')) {
       const paragraph = element('p');
       const match = line.match(/^(.*) \[(\d+)\]$/);
@@ -566,6 +574,67 @@
         paragraph.append(cite);
       } else paragraph.textContent = line;
       body.append(paragraph);
+      const source = id && entry.rag.candidates.find(item => item.id === id);
+      if (source && !described.has(id)) {
+        described.add(id);
+        const card = element('article', 'rag-evidence inline-citation');
+        card.append(element('strong', '', `[${match[2]}] ${source.name}`),
+          box(`${source.location} · 版本 ${source.version}`),
+          button('查看当前原文', () => showSources(entry.rag, id), 'rag-link'));
+        body.append(card);
+      }
+    }
+  }
+
+  function routeLabel(route) {
+    const label = element('span', 'tool-chip', routes[route.kind] ?? '已选择处理路径');
+    const reason = reasons[route.reason];
+    if (reason) label.title = reason;
+    return label;
+  }
+
+  async function showTrace(ident, route) {
+    const seq = ++sourceRequest;
+    const title = element('h2', '', '执行详情');
+    title.tabIndex = -1;
+    const head = element('div', 'rag-toolbar');
+    head.append(title, button('关闭', closeSources, 'rag-link'));
+    const state = box('正在读取执行记录…');
+    state.setAttribute('role', 'status');
+    sources.replaceChildren(head, state);
+    sources.hidden = false;
+    title.focus();
+    if (compactLayout.matches) sources.scrollIntoView({ block: 'start' });
+    try {
+      const response = await fetch(`/api/traces/${encodeURIComponent(ident)}`, { headers: { 'X-Local-Profile': profile.id } });
+      const result = await response.json();
+      if (seq !== sourceRequest) return;
+      if (!response.ok) throw new Error(result.error || '执行记录目前不可用。');
+      const trace = result.trace;
+      state.textContent = `${trace.http_status < 400 ? '已完成' : '请求未完成'} · ${trace.elapsed_ms} ms`;
+      sources.append(box(trace.id, 'rag-muted trace-id'));
+      if (route && reasons[route.reason]) sources.append(box(reasons[route.reason]));
+      if (!trace.events.length) sources.append(box(trace.replay ? '本轮复用了此前的执行结果。' : '此请求没有记录到执行步骤。', 'rag-empty'));
+      const list = element('ol', 'trace-events');
+      for (const event of trace.events) {
+        const title = { routing: '选择处理路径', rewrite: '改写追问', retrieval: modeLabels[event.mode] ?? '检索',
+          model: event.operation === 'embed' ? '嵌入模型' : '生成模型', context: '整理上下文', fallback: '切换备用模型',
+          tool: '调用工具', approval: '权限审批' }[event.kind] ?? '执行步骤';
+        const item = element('li', 'rag-evidence');
+        item.append(element('strong', '', `${title} · ${statuses[event.status] ?? event.status} · ${event.elapsed_ms} ms`));
+        if (event.kind === 'retrieval') item.append(box(`${event.candidates} 段候选`));
+        if (event.kind === 'tool') item.append(box(event.tool));
+        if (event.kind === 'model') {
+          const counts = [];
+          if (Number.isInteger(event.input_tokens)) counts.push(`输入 ${event.input_tokens}`);
+          if (Number.isInteger(event.output_tokens)) counts.push(`输出 ${event.output_tokens}`);
+          item.append(box(event.model), box(counts.length ? counts.join(' / ') + ' Token' : '本次调用未报告 Token'));
+        }
+        list.append(item);
+      }
+      sources.append(list);
+    } catch (failure) {
+      if (seq === sourceRequest) state.textContent = failure instanceof TypeError ? '无法连接本地服务。' : failure.message;
     }
   }
 
@@ -575,6 +644,6 @@
     if (page === 'documents' && !busy && !dialog.open && !manager.contains(document.activeElement)
         && documents.some(item => ['queued', 'parsing', 'embedding'].includes(item.state))) load();
   }, 1600);
-  window.knowledgeUI = { scope: () => ragScope, closeSources, showSources, renderAnswer };
+  window.knowledgeUI = { scope: () => ragScope, chooseScope, closeSources, showSources, renderAnswer, routeLabel, showTrace };
   window.workspaceNavigation = { select: switchPage };
 })();

@@ -96,6 +96,13 @@
             <textarea id="prompt" rows="1" maxlength="12000" placeholder="给本地助手发消息…"></textarea>
             <div class="composer-actions">
               <div class="composer-options">
+                <label class="visually-hidden" for="chat-route">对话模式</label>
+                <select class="rag-button scope-button chat-route" id="chat-route" hidden>
+                  <option value="auto">自动识别</option>
+                  <option value="chat">普通聊天</option>
+                  <option value="rag">知识问答</option>
+                  <option value="agent">工具任务</option>
+                </select>
                 <input type="file" id="chat-image" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" hidden>
                 <button type="button" class="rag-button scope-button" id="add-chat-image" aria-label="添加图片" title="添加图片">图片</button>
                 <label class="thinking-control"><input id="think" type="checkbox"><span class="thinking-chip"><span class="icon icon-spark" aria-hidden="true"></span><span>深度思考</span></span></label>
@@ -106,14 +113,14 @@
           </form>
           <div class="suggestions" id="suggestions" aria-label="提问示例">
             <button type="button" data-prompt="用一个生活中的例子解释 AI Agent 和工作流的区别。"><span class="card-icon learn" aria-hidden="true"><span class="icon icon-spark"></span></span><span class="card-text"><span class="card-title">学个新概念</span><span class="card-copy">了解 Agent 和工作流</span></span><span class="card-arrow" aria-hidden="true">↗</span></button>
-            <button type="button" data-prompt="查本地资料，极光任务看板用了哪个页面组件库？请标出来源。"><span class="card-icon notes" aria-hidden="true"><span class="icon icon-search"></span></span><span class="card-text"><span class="card-title">查项目资料</span><span class="card-copy">从本地笔记中找答案</span></span><span class="card-arrow" aria-hidden="true">↗</span></button>
+            <button type="button" data-route="agent" data-prompt="查本地资料，极光任务看板用了哪个页面组件库？请标出来源。"><span class="card-icon notes" aria-hidden="true"><span class="icon icon-search"></span></span><span class="card-text"><span class="card-title">查项目资料</span><span class="card-copy">从本地笔记中找答案</span></span><span class="card-arrow" aria-hidden="true">↗</span></button>
             <button type="button" data-prompt="请对照技能。岗位要求 Python 和 Docker。项目经历是我用 Python 写了接口，还没实际使用 Docker。"><span class="card-icon career" aria-hidden="true"><span class="icon icon-briefcase"></span></span><span class="card-text"><span class="card-title">对照岗位要求</span><span class="card-copy">查看技能匹配与缺口</span></span><span class="card-arrow" aria-hidden="true">↗</span></button>
           </div>
           <div class="composer-hint"><kbd>Enter</kbd> 发送<span aria-hidden="true">·</span><kbd>Shift + Enter</kbd> 换行</div>
           <span class="visually-hidden" id="announcement" aria-live="polite"></span>
         </footer>
       </div>
-      <aside class="rag-sources" id="rag-sources" aria-label="引用与检索结果" hidden></aside>
+      <aside class="rag-sources" id="rag-sources" aria-label="引用与执行详情" hidden></aside>
       </div>
       <section class="rag-workspace" id="rag-workspace" aria-label="知识库工作区" hidden></section>
       <section class="rag-workspace personal-workspace" id="personal-workspace" aria-label="个人工作区" hidden></section>
