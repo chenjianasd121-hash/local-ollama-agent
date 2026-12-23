@@ -137,7 +137,7 @@ def run(client, report):
     ordinary, ident = client.chat(f"用一句话解释计算机中的递归。内部测试标记 {marker}。")
     assert ordinary["route"]["kind"] == "chat" and ordinary["answer"]
     events = record("direct", ordinary, ident)
-    assert [step["kind"] for step in events] == ["routing", "model"], events
+    assert [step["kind"] for step in events] == ["routing", "context", "model"], events
     assert marker not in json.dumps(events, ensure_ascii=False)
     client.request(f"/api/traces/{ident}", profile=other, expected=404)
     client.request(f"/api/traces/{ident}", foreign=True, expected=403)
@@ -222,13 +222,15 @@ def main():
             for path in sorted(directory.glob("*.sqlite3")):
                 with closing(sqlite3.connect(path)) as db:
                     report["sqlite"][path.name] = db.execute("PRAGMA quick_check").fetchone()[0]
-            assert len(report["sqlite"]) == 5 and set(report["sqlite"].values()) == {"ok"}, report["sqlite"]
+            expected = {"conversations.sqlite3", "platform.sqlite3", "assistant_state.sqlite3",
+                        "automation.sqlite3", "request_traces.sqlite3"}
+            assert expected <= report["sqlite"].keys() and set(report["sqlite"].values()) == {"ok"}, report["sqlite"]
     except Exception as error:
         report["failure"] = repr(error)
         raise
     finally:
         args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"PASS {len(report['cases'])} cases, profile isolation, restart and five SQLite checks", flush=True)
+    print(f"PASS {len(report['cases'])} cases, profile isolation, restart and SQLite checks", flush=True)
 
 
 if __name__ == "__main__":

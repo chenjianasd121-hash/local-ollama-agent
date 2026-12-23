@@ -1,5 +1,40 @@
 # 本地知识库 API
 
+## 工作流、流式聊天、MCP 与 Skills
+
+以下接口使用本机回环服务和 `X-Local-Profile`。普通聊天可在 `POST /api/chat` 中指定 `route: "chat"` 和本机 `fallback_model`。首选模型不可用时回退一次，成功回复记录实际模型及降级原因。附件仍受所选模型的视觉能力限制。
+
+`POST /api/chat/stream` 使用原聊天 JSON，当前只接受 Ollama 本机纯文本 `route: "chat"`。SSE 包含 `delta` 和最终 `result`，流启动后的失败通过 `error` 返回。客户端可中止连接，正常完成的整轮回复按原会话修订号提交。
+
+| 工作流接口 | 行为 |
+| --- | --- |
+| `POST /api/workflows` | 创建本机任务。使用 `request_id` 去重，首次 202，同参数重放 200，改参数复用 ID 409。 |
+| `GET /api/workflows`、`GET /api/workflows/{id}` | 查看最近任务或步骤、失败原因、追踪 ID 与报告。 |
+| `POST /api/workflows/{id}/actions` | 提交 `{"action":"pause"}`、`resume` 或 `cancel`。运行中的停止命令在当前有时限的步骤结束时生效。 |
+| `GET /api/workflows/{id}/artifacts/{file_id}` | 下载工作区内的 PDF 或 Word。 |
+
+```json
+{
+  "request_id": "43b3b422-d26e-44ca-bac3-6ca120b0ebaf",
+  "title": "模拟青石工位产量报告",
+  "question": "青石工位每日产量是多少件？",
+  "scope": {"library_id": "7b09d094-dee7-4b62-b924-fcde83a1709d", "mode": "hybrid"},
+  "expression": "$value * 5",
+  "format": "both",
+  "mode": "adaptive"
+}
+```
+
+`$value` 必须恰好出现一次，引用需提供一个明确数值。格式支持 `pdf`、`docx` 与 `both`。默认运行方式为 `fixed`，`adaptive` 增加模型复核与一次受限复查机会。可选 `skill: "report-review"` 需先在本工作区启用。
+
+| 扩展接口 | 行为 |
+| --- | --- |
+| `PATCH /api/tools/mcp_text_length` | 使用原工具修订号与开关授权本机只读示例。 |
+| `GET /api/tools/mcp/tools` | 已启用的工作区发现内置 MCP 工具和参数结构。 |
+| `POST /api/tools/mcp/call` | 例如 `{"tool":"mcp_text_length","text":"晴空ABC"}` 返回 `{"result":{"characters":5}}`。 |
+| `GET /api/skills`、`GET /api/skills/{id}` | 查看内置清单或当前工作区已启用的 Skill 手册。 |
+| `PATCH /api/skills/{id}` | 提交 `{"enabled":true}`，按工作区启用内置 Skill。 |
+
 ## 自动路由和执行追踪
 
 `POST /api/chat` 接受可选的 `route`，原请求格式继续兼容。

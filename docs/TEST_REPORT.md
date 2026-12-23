@@ -1,5 +1,25 @@
 # 平台测试报告
 
+## 第二轮 · 网页接线及 P2–P4
+
+| 验收 | 结果 |
+| --- | --- |
+| 自动化与既有 RAG | 61 项自动化通过。重新运行原 11 个自动路由真实用例，引用、拒答、计算器、跨库归属与重启追踪均通过。 |
+| 浏览器 | Edge 实际操作自动识别和普通聊天，读取真实引用卡片与 Trace。切换深色后核对移动端视口和文档宽度均为 390 像素。 |
+| 固定与自适应报告 | 本机 Qwen3.5-4B 从模拟文档核对到 37，计算出 185。两条路径各生成实物 PDF 和 Word，提取文字复核数值和来源。自适应路径实际选择继续生成，报告应用已启用 Skill 的复核清单。跨工作区读取拒绝，重复提交返回同一任务，服务重启后结果仍可读。 |
+| 中断与恢复 | 用独立 SQLite 和受控时钟覆盖租约过期重新领取、旧持有者不能发布、恢复后不重复写入报告、暂停和取消。模型复查回到原检索步骤的状态已通过持久化测试。 |
+| 本机模型和流 | 首选模型缺失时切换到请求明确指定的本机备用模型，云端备用配置被拒绝。真实流返回 56 段增量，拼接结果等于已持久化回答。客户端断开时结束上游流的路径有独立回归。 |
+| MCP 与 Skills | 默认关闭时无法调用，启用后真实发现工具并统计 `晴空ABC` 得到 5。非法参数和不同工作区被拒绝。真实本机模型也成功选择了同一个 MCP 工具。 |
+
+首次浏览器运行发现状态接口读取了处理器上的错误属性，修正为服务对象后完整通过。自适应复核显式要求二次检索的检查点回退在受控测试中验证，真实模拟样本直接复核通过。
+
+```powershell
+.venv\Scripts\python.exe -B -X utf8 -m unittest discover -s tests
+.venv\Scripts\python.exe -B -X utf8 evals\workflow_live.py --output (Join-Path $env:TEMP "workflow-live.json")
+.venv\Scripts\python.exe -B -X utf8 evals\workflow_live.py --adaptive --output (Join-Path $env:TEMP "workflow-adaptive-live.json")
+.venv\Scripts\python.exe -B -X utf8 evals\extensions_live.py --output (Join-Path $env:TEMP "extensions-live.json")
+```
+
 ## 第二轮 · 请求追踪与 Agentic RAG
 
 测试使用 `--port 0` 等效的临时回环服务、独立数据目录和明确标注的模拟文档。实际模型为 `qwen3.5:4b`，嵌入使用 `qwen3-embedding:0.6b`。

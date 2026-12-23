@@ -12,7 +12,8 @@ ACTION = re.compile(r"天气|温差|(?:算一下|算出|计算(?!机|科学|复�
                     r"\d\s*[+*/÷×]\s*\d|"
                     r"(?:创建|新建|添加|安排|设个|记个).{0,12}(?:待办|任务)|"
                     r"(?:生成|制作|导出|下载|写成).{0,18}(?:报告|文档|文件|pdf|word)|"
-                    r"岗位匹配|匹配.{0,8}岗位|(?:weather|calculate|create a task|generate (?:a |the )?report)", re.I)
+                    r"岗位匹配|匹配.{0,8}岗位|mcp|字符数|多少个字符|"
+                    r"(?:weather|calculate|count characters|create a task|generate (?:a |the )?report)", re.I)
 PLAN = re.compile(r"先.{1,100}(?:再|然后|接着)|(?:first.{1,100}(?:then|after))", re.I)
 CONCEPT = re.compile(r"^(?:请)?(?:用.{1,12})?(?:解释|介绍|说明|什么是|如何理解|讲讲)|"
                      r"(?:的原理|的定义|是什么意思)[？?。]?$")

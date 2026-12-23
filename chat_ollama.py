@@ -13,6 +13,7 @@ DEFAULT_MODEL = "qwen3.5:4b"
 OLLAMA_URL = "http://127.0.0.1:11434"
 ACTIVE_USAGE = ContextVar("active_chat_usage", default=None)
 ACTIVE_ADAPTER = ContextVar("active_chat_adapter", default=None)
+ACTIVE_DELTA = ContextVar("active_chat_delta", default=None)
 
 
 @dataclass
@@ -49,13 +50,43 @@ def use_local_adapter(configuration):
             ACTIVE_ADAPTER.reset(scope)
 
 
-def request_ollama(path: str, payload: dict | None = None, *, timeout: float = 120) -> dict:
+@contextmanager
+def stream_chat_to(callback):
+    scope = ACTIVE_DELTA.set(callback)
+    try:
+        yield
+    finally:
+        ACTIVE_DELTA.reset(scope)
+
+
+def open_ollama(path: str, payload: dict | None, timeout: float):
     if path == "/api/embed" and payload is not None and ACTIVE_ADAPTER.get() is not None:
         payload = {**payload, "keep_alive": 0}
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     request = Request(f"{OLLAMA_URL}{path}", data=data, headers={"Content-Type": "application/json"})
-    with urlopen(request, timeout=timeout) as response:
+    return urlopen(request, timeout=timeout)
+
+
+def request_ollama(path: str, payload: dict | None = None, *, timeout: float = 120) -> dict:
+    with open_ollama(path, payload, timeout) as response:
         return json.load(response)
+
+
+def streamed_ollama_chat(payload, timeout, on_delta):
+    options = {**payload.get("options", {}), "num_predict": 1024}
+    with open_ollama("/api/chat", {**payload, "stream": True, "options": options}, timeout) as response:
+        parts = []
+        for line in response:
+            chunk = json.loads(line)
+            if chunk.get("error"):
+                raise ValueError("本机 Ollama 提前结束生成。")
+            delta = chunk.get("message", {}).get("content")
+            if isinstance(delta, str) and delta:
+                on_delta(delta)
+                parts.append(delta)
+            if chunk.get("done"):
+                return {**chunk, "message": {"role": "assistant", "content": "".join(parts)}}
+    raise ValueError("本机 Ollama 未返回完整生成结果。")
 
 
 def send_chat(
@@ -94,7 +125,11 @@ def send_chat(
         else:
             if worker is not None:
                 payload["keep_alive"] = 0
-            response = request_ollama("/api/chat", payload, timeout=timeout)
+            on_delta = ACTIVE_DELTA.get()
+            if on_delta is not None and not output_schema and not tools:
+                response = streamed_ollama_chat(payload, timeout, on_delta)
+            else:
+                response = request_ollama("/api/chat", payload, timeout=timeout)
         counts = [response.get(field) for field in ("prompt_eval_count", "eval_count")]
         for field, count in zip(("input_tokens", "output_tokens"), counts):
             if type(count) is int and count >= 0:

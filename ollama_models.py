@@ -57,7 +57,7 @@ class ModelCatalog:
             models = {}
             for entry in sorted(entries, key=lambda item: item["name"].casefold()):
                 name = entry["name"]
-                if name.casefold().endswith((":cloud", "-cloud")):
+                if entry.get("remote_host") or entry.get("remote_model") or name.casefold().endswith((":cloud", "-cloud")):
                     continue
                 digest = entry.get("digest", "")
                 cached = self._cache.get(name)

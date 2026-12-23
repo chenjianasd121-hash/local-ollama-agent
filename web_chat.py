@@ -10,11 +10,13 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 
 from agent_tools import ToolRun, ToolStore
+from app_skills import SkillStore, serve_skills
 from automation import AutomationService
 from automation_api import served as serve_automation
+from chat_context import prepare_context
 from chat_documents import MIME as DOCUMENT_MIME
 from chat_images import MAX_IMAGE_ENCODED, chat_image
-from chat_ollama import capture_chat_usage, use_local_adapter
+from chat_ollama import capture_chat_usage, stream_chat_to, use_local_adapter
 from conversation_store import Conversation, ConversationStore, default_data_dir
 from local_agent import execute_tool, run_agent
 from model_lab import served as serve_models
@@ -28,6 +30,8 @@ from rag_store import RagError
 from request_router import MIXED_NOTICE, MODES as ROUTE_MODES, plan_route
 from request_trace import ACTIVE_TRACE, Trace, TraceStore, capture_trace, trace_step
 from tool_api import served as serve_tools
+from workflow import WorkflowService
+from workflow_api import served as serve_workflow
 
 
 ASSETS = Path(__file__).resolve().parent / "web"
@@ -48,6 +52,7 @@ FILES = {
 }
 IDENTIFIER = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 CONVERSATIONS_PATH = "/api/conversations"
+STREAM_PATH = "/api/chat/stream"
 TRACE_PATH = re.compile(rf"/api/traces/({IDENTIFIER.pattern})")
 APPROVAL_PATH = re.compile(rf"/api/tools/approvals/{IDENTIFIER.pattern}/decision")
 DOCUMENT_PATH = re.compile(rf"{CONVERSATIONS_PATH}/({IDENTIFIER.pattern})/documents/({IDENTIFIER.pattern})")
@@ -79,6 +84,8 @@ class ChatServer(ThreadingHTTPServer):
         self.personal = None
         self.tools = None
         self.automation = None
+        self.workflow = None
+        self.skills = None
         super().__init__(("127.0.0.1", port), ChatHandler)
         try:
             self.rag = RagService(directory, embedding_model, model_lock=self.generation)
@@ -93,12 +100,23 @@ class ChatServer(ThreadingHTTPServer):
                 self.tools = ToolStore(self.personal)
             except (OSError, sqlite3.Error, ValueError):
                 logging.warning("本机工具设置和审批初始化失败。", exc_info=True)
+            try:
+                self.skills = SkillStore(self.personal)
+            except (OSError, sqlite3.Error):
+                logging.warning("本机 Skills 初始化失败。", exc_info=True)
         try:
             self.automation = AutomationService(directory, self.tools)
         except (OSError, sqlite3.Error, ValueError):
             logging.warning("本机自动化初始化失败，原有工作区仍可使用。", exc_info=True)
+        try:
+            self.workflow = WorkflowService(directory, self.rag, self.tools, self.traces,
+                                            self.catalog, self.adapter, model_tag(model), self.skills)
+        except (OSError, sqlite3.Error, ValueError):
+            logging.warning("本机工作流初始化失败。", exc_info=True)
 
     def server_close(self):
+        if self.workflow:
+            self.workflow.close()
         if self.automation:
             self.automation.close()
         if self.rag:
@@ -136,7 +154,28 @@ class ChatHandler(BaseHTTPRequestHandler):
                 self.server.traces.save(trace, trace.finish(status, approval_id))
             except sqlite3.Error:
                 logging.warning("请求追踪暂不可写。", exc_info=True)
+        if self.path == STREAM_PATH and (status == 200 or getattr(self, "stream_started", False)):
+            try:
+                self.send_event("result" if status == 200 else "error", {"status": status, **payload})
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
         self.send_body(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json")
+
+    def send_event(self, event, data):
+        if not getattr(self, "stream_started", False):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            trace = ACTIVE_TRACE.get()
+            if trace is not None:
+                self.send_header("X-Trace-Id", trace.id)
+            self.end_headers()
+            self.stream_started = True
+        encoded = json.dumps(data, ensure_ascii=False)
+        self.wfile.write(f"event: {event}\ndata: {encoded}\n\n".encode("utf-8"))
+        self.wfile.flush()
 
     def local_request(self) -> bool:
         port = self.server.server_port
@@ -175,7 +214,8 @@ class ChatHandler(BaseHTTPRequestHandler):
         if trace:
             self.get_trace(trace[1])
             return
-        if (serve_models(self, "GET") or serve_automation(self, "GET") or serve_tools(self, "GET")
+        if (serve_models(self, "GET") or serve_workflow(self, "GET") or serve_skills(self, "GET")
+                or serve_automation(self, "GET") or serve_tools(self, "GET")
                 or serve_personal(self, "GET") or serve_rag(self, "GET")):
             return
         document = DOCUMENT_PATH.fullmatch(self.path)
@@ -204,6 +244,8 @@ class ChatHandler(BaseHTTPRequestHandler):
                 "models": [model.describe() for model in installed.values()],
                 "status": "ready" if installed else "missing",
                 "history": True,
+                "routing": True,
+                "workflows": self.server.workflow is not None,
                 **engine,
             })
         elif self.path == CONVERSATIONS_PATH or self.path.startswith(f"{CONVERSATIONS_PATH}/"):
@@ -270,7 +312,8 @@ class ChatHandler(BaseHTTPRequestHandler):
     def workspace_write(self, method: str) -> None:
         if not self.local_request():
             self.send_json(403, {"error": "请从本机浏览器打开聊天页。"})
-        elif not (serve_automation(self, method) or serve_tools(self, method) or serve_personal(self, method) or serve_rag(self, method)):
+        elif not (serve_skills(self, method) or serve_automation(self, method) or serve_tools(self, method)
+                  or serve_personal(self, method) or serve_rag(self, method)):
             self.send_json(404, {"error": "接口不存在。"})
 
     def do_PATCH(self) -> None:
@@ -283,7 +326,8 @@ class ChatHandler(BaseHTTPRequestHandler):
         if not self.local_request():
             self.send_json(403, {"error": "请从本机浏览器打开聊天页。"})
             return
-        endpoint = {"/api/chat": "chat", "/api/v1/search": "search"}.get(self.path)
+        endpoint = {"/api/chat": "chat", STREAM_PATH: "chat_stream", "/api/v1/search": "search",
+                    "/api/tools/mcp/call": "mcp"}.get(self.path)
         if APPROVAL_PATH.fullmatch(self.path):
             endpoint = "approval"
         if endpoint is None:
@@ -294,9 +338,10 @@ class ChatHandler(BaseHTTPRequestHandler):
             self.post_local()
 
     def post_local(self) -> None:
-        if serve_automation(self, "POST") or serve_tools(self, "POST") or serve_personal(self, "POST") or serve_rag(self, "POST"):
+        if (serve_workflow(self, "POST") or serve_automation(self, "POST") or serve_tools(self, "POST")
+                or serve_personal(self, "POST") or serve_rag(self, "POST")):
             return
-        if self.path != "/api/chat":
+        if self.path not in {"/api/chat", STREAM_PATH}:
             self.send_json(404, {"error": "接口不存在。"})
             return
         if self.headers.get_content_type() != "application/json":
@@ -324,6 +369,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 raise ValueError
             rag_scope = scope_from(body["rag"]) if "rag" in body else None
             requested_route = body.get("route")
+            fallback = body.get("fallback_model")
             has_profile = bool(self.headers.get("X-Local-Profile"))
             if "route" in body and (not isinstance(requested_route, str) or requested_route not in ROUTE_MODES):
                 raise RagError("invalid_route", "请求模式无效。")
@@ -331,6 +377,15 @@ class ChatHandler(BaseHTTPRequestHandler):
                 raise RagError("invalid_route", "选择知识问答须提供检索范围，聊天或工具模式不接受知识库范围。")
             if (rag_scope or requested_route == "auto") and (len(question) > 2500 or not has_profile):
                 raise RagError("invalid_question", "知识问答需要浏览器标识，问题最多 2500 个字符。")
+            if "fallback_model" in body:
+                if not isinstance(fallback, str) or not 0 < len(fallback) <= 128 or requested_route != "chat" or not has_profile:
+                    raise RagError("fallback_scope", "备用模型仅用于带工作区标识的普通聊天。")
+                fallback = model_tag(fallback)
+                if fallback == name or fallback.casefold().endswith((":cloud", "-cloud")):
+                    raise RagError("fallback_model", "请选择不同的本机备用模型。")
+            if self.path == STREAM_PATH and (not has_profile or requested_route != "chat" or fallback or
+                                             "image" in body or name == ADAPTER_MODEL):
+                raise RagError("stream_scope", "流式接口目前只支持本机 Ollama 的纯文本普通聊天。")
         except RagError as error:
             self.send_json(error.status, {"code": error.code, "error": str(error)})
             return
@@ -352,9 +407,16 @@ class ChatHandler(BaseHTTPRequestHandler):
             self.send_json(429, {"error": "本地模型正在回答另一条消息，请稍后重试。"})
             return
         try:
-            with use_local_adapter(self.server.adapter):
+            delta = (lambda value: self.send_event("delta", {"text": value})) if self.path == STREAM_PATH else None
+            with use_local_adapter(self.server.adapter), stream_chat_to(delta):
                 status, reply = self.answer(profile, session, question, revision, think, name, rag_scope=rag_scope,
-                                            has_profile=has_profile, image=image, requested_route=requested_route)
+                                            has_profile=has_profile, image=image, requested_route=requested_route,
+                                            fallback=fallback)
+                if fallback and reply.get("code") in {"model_unavailable", "model_backend"}:
+                    with trace_step("fallback", requested_model=name, model=fallback, reason=reply["code"]):
+                        status, reply = self.answer(profile, session, question, revision, think, fallback,
+                                                    requested_route=requested_route, image=image, has_profile=has_profile,
+                                                    fallback=fallback, requested_model=name, fallback_reason=reply["code"])
         except sqlite3.Error:
             status, reply = 503, STORAGE_ERROR
         finally:
@@ -374,17 +436,19 @@ class ChatHandler(BaseHTTPRequestHandler):
 
     def answer(
         self, profile: str, session: str, question: str, revision: int, think: bool, name: str, *, rag_scope=None,
-        has_profile=False, image=None, requested_route=None,
+        has_profile=False, image=None, requested_route=None, fallback=None, requested_model=None, fallback_reason=None,
     ) -> tuple[int, dict]:
         store = self.server.store
         conversation = store.load(profile, session) or Conversation()
-        last_input = [question, think, name]
+        last_input = [question, think, requested_model or name]
         if rag_scope is not None:
             last_input.append(rag_scope)
         if image:
             last_input.append({"image": image.sha256, "name": image.name})
         if requested_route:
             last_input.append({"route": requested_route})
+        if fallback:
+            last_input.append({"fallback_model": fallback})
         trace = ACTIVE_TRACE.get()
         if conversation.revision != revision:
             if conversation.revision == revision + 1 and conversation.last_input == last_input:
@@ -397,7 +461,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         try:
             model = self.server.adapter_model if name == ADAPTER_MODEL and self.server.adapter_model else self.server.catalog.installed().get(name)
             if model is None:
-                return 400, {"error": "所选模型不在本地聊天模型列表中，请重新选择。"}
+                return 400, {"code": "model_unavailable", "error": "所选模型不在本地聊天模型列表中，请重新选择。"}
             if image and not model.vision:
                 return 400, {"code": "vision_required", "error": "请选择支持图片的模型，例如 qwen3.5:4b。"}
             saved_history = conversation.history
@@ -446,10 +510,15 @@ class ChatHandler(BaseHTTPRequestHandler):
                     history = [item for item in saved_history if not item.get("_memory_refs") and not item.get("_memory_capture")]
                 if image or not model.vision:
                     history = [{key: value for key, value in item.items() if key != "images"} for item in history]
+                with trace_step("context", history_messages=len(history)) as step:
+                    history, recap = prepare_context(history, question)
+                    step.update(sent_messages=len(history), recap_chars=len(recap))
                 start = len(history)
                 tools_enabled = model.tools and route.kind == "agent"
                 options = {"model": name, "think": thinking, "history": history,
                            "tools_enabled": tools_enabled, "tool_think": model.think_off}
+                if recap:
+                    options["recap"] = recap
                 if image:
                     options["image"] = image.data
                 if self.server.tools and tools_enabled and has_profile:
@@ -474,12 +543,12 @@ class ChatHandler(BaseHTTPRequestHandler):
             return error.status, {"code": error.code, "error": str(error)}
         except HTTPError as error:
             if error.code == 404:
-                return 502, {"error": f"Ollama 中找不到模型 {name}。"}
-            return 502, {"error": f"Ollama 返回 HTTP {error.code}，请重试。"}
+                return 502, {"code": "model_unavailable", "error": f"Ollama 中找不到模型 {name}。"}
+            return 502, {"code": "model_backend", "error": f"Ollama 返回 HTTP {error.code}，请重试。"}
         except (URLError, TimeoutError):
-            return 502, {"error": "连接 Ollama 失败或等待超时，请确认 Ollama 已打开后重试。"}
+            return 502, {"code": "model_backend", "error": "连接 Ollama 失败或等待超时，请确认 Ollama 已打开后重试。"}
         except (OSError, ValueError) as error:
-            return 502, {"error": str(error)}
+            return 502, {"code": "model_backend", "error": str(error)}
 
         tools = {
             message["tool_name"]: message["content"]
@@ -519,6 +588,8 @@ class ChatHandler(BaseHTTPRequestHandler):
         }
         extra = {"rag": rag_result} if rag_result is not None else {}
         extra["route"] = route.describe()
+        if fallback_reason:
+            extra["model_fallback"] = {"requested": requested_model, "used": name, "reason": fallback_reason}
         if rag_result is not None:
             extra["route"]["anchor_index"] = anchor_index if route.anchor else len(conversation.entries)
         if trace is not None and trace.profile:

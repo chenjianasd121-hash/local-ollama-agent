@@ -11,6 +11,7 @@ from chat_documents import MAX_BODY, generate_document
 from personal_api import task_fields
 from personal_store import MAX_STEPS, PersonalError, guard_memory, not_found
 from request_trace import trace_step
+from mcp_local import TOOL_ID as MCP_TOOL_ID, text_length
 
 
 APPROVAL_TTL = 30 * 60
@@ -90,6 +91,11 @@ TOOLS = {
             "output_format": parameter("pdf 生成 PDF，docx 生成 Word，both 同时生成两种", enum=["pdf", "docx", "both"]),
         },
     },
+    MCP_TOOL_ID: {
+        "label": "MCP 字符统计", "description": "统计用户在本轮明确写出的文本中的 Unicode 字符数。",
+        "scope": "调用内置本机只读示例，只接收本轮消息中的一段文本。",
+        "parameters": {"text": parameter("本轮用户明确写出的原文，不含外围引号", maxLength=256)},
+    },
 }
 
 
@@ -153,7 +159,7 @@ class ToolStore:
         ).fetchone()
         if row:
             return {"enabled": bool(row["enabled"]), "configured": bool(row["configured"]), "revision": row["revision"]}
-        return {"enabled": name != "weather", "configured": name != "weather", "revision": 0}
+        return {"enabled": name not in {"weather", MCP_TOOL_ID}, "configured": name != "weather", "revision": 0}
 
     @staticmethod
     def describe(name, settings):
@@ -161,7 +167,7 @@ class ToolStore:
         return {
             "name": name, "label": tool["label"], "description": tool["description"], "scope": tool["scope"],
             "permission": "write" if name in {"create_task", "generate_document"} else "read",
-            "source": "Open-Meteo" if name == "weather" else "内置 · 本机",
+            "source": "Open-Meteo" if name == "weather" else "本机 MCP" if name == MCP_TOOL_ID else "内置 · 本机",
             "approval": "always" if name == "create_task" else "none",
             "parameters": [{"name": key, "type": spec["type"], "description": spec["description"],
                             "required": spec["required"]} for key, spec in tool["parameters"].items()],
@@ -279,6 +285,8 @@ def brief(name, result):
         return f"已比对 {len(result.get('required', []))} 项技能。"
     if name == "generate_document":
         return f"已生成 {len(result['documents'])} 个本机文档。"
+    if name == MCP_TOOL_ID:
+        return f"统计得到 {result['characters']} 个字符。"
     return "在本机任务列表中新增待处理任务，等待审批。"
 
 
@@ -298,6 +306,8 @@ class ToolRun:
             self.allowed.discard("weather")
         if not (DOCUMENT_INTENT.search(question) and DOCUMENT_ACTION.search(question)) or NO_DOCUMENT_INTENT.search(question):
             self.allowed.discard("generate_document")
+        if not re.search(r"mcp|字符数|多少个字符|count characters", question, re.I):
+            self.allowed.discard(MCP_TOOL_ID)
 
     def prompt(self):
         available = "、".join(name for name in TOOLS if name in self.allowed) or "无"
@@ -358,6 +368,12 @@ class ToolRun:
                 raise ToolInputError("请在这条消息里直接写出要查的城市。")
             guard_memory(city)
             return query_weather(city, arguments["date"])
+        if name == MCP_TOOL_ID:
+            value = arguments["text"]
+            if value not in self.question:
+                raise ToolInputError("只能统计本轮消息中你明确写出的文本。")
+            guard_memory(value)
+            return text_length(value)
         if name in LEGACY:
             return self.legacy(name, arguments, model=model, think=think)
         if name == "generate_document":
