@@ -23,6 +23,15 @@
 .inline-citation .rag-muted { margin-block: 3px; }
 .trace-id { overflow-wrap: anywhere; font-family: Consolas, monospace; font-size: 12px; }
 .trace-events { list-style: none; padding: 0; margin: 10px 0; }
+.studio-row { min-width: 0; gap: 10px; border-bottom: 1px solid var(--line); padding: 7px 0; }
+.studio-row button { text-align: left; overflow-wrap: anywhere; }
+.studio-row p { flex: none; margin: 0; }
+.skill-guide { overflow-wrap: anywhere; }
+.skill-guide ul { margin: 5px 0; padding-inline-start: 22px; }
+.studio-status { align-self: flex-start; }
+@media (min-width: 850px) {
+  .lab-split.lab-two.studio-workflow-layout { grid-template-columns: minmax(210px, .75fr) minmax(300px, 1.25fr); }
+}
 .rag-workspace { min-width: 0; min-height: 0; overflow: auto; padding: 28px max(22px, calc((100% - 1230px) / 2)); }
 .rag-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 18px; }
 .rag-heading h1 { margin: 0 0 4px; font-size: clamp(25px, 3vw, 32px); letter-spacing: -.035em; }

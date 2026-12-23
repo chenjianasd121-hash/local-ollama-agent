@@ -68,6 +68,8 @@
       <div><h1>${plans ? '自动化中心' : '执行日志'}</h1><p class="rag-muted">${plans ?
         '安排 Agent 在指定时间执行，管理暂停、漏跑和失败重试。' : '查看自动化运行结果、工具步骤与失败原因。'}</p></div>
       <div class="auto-actions">${button('刷新','refresh')}
+        ${!plans && window.chatModelSettings?.features().controls && window.chatModelSettings.features().workflows
+          ? button('知识工作流','workflows',{style:'rag-primary'}) : ''}
         ${plans ? button('＋ 新建计划','new',{style:'rag-primary',disabled:!state.ready}) : button('日志说明','log-rules')}</div>
     </header>
     ${state.problem ? `<p class="rag-alert" role="alert">${esc(state.problem)}</p>` : ''}
@@ -468,6 +470,7 @@
       case 'edit': if (plan) planForm(plan); break;
       case 'rules': showRules(false); break;
       case 'log-rules': showRules(true); break;
+      case 'workflows': window.workflowUI?.open(); break;
       case 'close': if (!state.busy) dialog.close(); break;
       case 'plan-tab': state.filter = id; render(); break;
       case 'clear-plans': state.filter = 'all'; state.query = ''; render(); break;

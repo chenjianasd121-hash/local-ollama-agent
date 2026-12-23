@@ -85,8 +85,9 @@ class WorkflowStore:
             if opened >= MAX_OPEN:
                 raise RagError("workflow_limit", "待处理工作流过多，请先完成或取消部分工作流。", 429)
             ident, now = str(uuid4()), self.clock()
-            db.execute("INSERT INTO workflows (id,profile,request_id,spec,state,created,updated) VALUES (?,?,?,?,'queued',?,?)",
-                       (ident, profile, request_id, json.dumps(spec, ensure_ascii=False), now, now))
+            initial = "paused" if spec.get("start_paused") else "queued"
+            db.execute("INSERT INTO workflows (id,profile,request_id,spec,state,created,updated) VALUES (?,?,?,?,?,?,?)",
+                       (ident, profile, request_id, json.dumps(spec, ensure_ascii=False), initial, now, now))
             return self.describe(db, self.owned(db, profile, ident)), True
 
     def get(self, profile, ident):

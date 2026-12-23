@@ -61,6 +61,8 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 body { margin: 0; }
+.stream-draft { white-space: pre-wrap; overflow-wrap: anywhere; }
+.stop-stream { flex: none; color: var(--danger); align-self: flex-end; }
 button, select, textarea, input { font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: default; }

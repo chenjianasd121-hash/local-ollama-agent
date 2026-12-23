@@ -17,6 +17,7 @@ from chat_context import prepare_context
 from chat_documents import MIME as DOCUMENT_MIME
 from chat_images import MAX_IMAGE_ENCODED, chat_image
 from chat_ollama import capture_chat_usage, stream_chat_to, use_local_adapter
+from chat_stream import StreamCancelled, StreamTurn
 from conversation_store import Conversation, ConversationStore, default_data_dir
 from local_agent import execute_tool, run_agent
 from model_lab import served as serve_models
@@ -24,7 +25,7 @@ from ollama_models import LocalModel, ModelCatalog, model_tag
 from personal_api import asks_to_remember, maybe_propose, served as serve_personal
 from personal_store import PersonalError, PersonalStore
 from qlora_runtime import AdapterConfig, LABEL as ADAPTER_LABEL, MODEL as ADAPTER_MODEL
-from rag_api import scope_from, served as serve_rag
+from rag_api import identifier, read_json, scope_from, served as serve_rag
 from rag_service import DEFAULT_EMBED_MODEL, RagService
 from rag_store import RagError
 from request_router import MIXED_NOTICE, MODES as ROUTE_MODES, plan_route
@@ -49,10 +50,13 @@ FILES = {
     "/automation.css": ("automation.css", "text/css; charset=utf-8"),
     "/model-lab.js": ("model-lab.js", "text/javascript; charset=utf-8"),
     "/model-lab.css": ("model-lab.css", "text/css; charset=utf-8"),
+    "/workflow.js": ("workflow.js", "text/javascript; charset=utf-8"),
+    "/skills.js": ("skills.js", "text/javascript; charset=utf-8"),
 }
 IDENTIFIER = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 CONVERSATIONS_PATH = "/api/conversations"
 STREAM_PATH = "/api/chat/stream"
+STREAM_CANCEL_PATH = STREAM_PATH + "/cancel"
 TRACE_PATH = re.compile(rf"/api/traces/({IDENTIFIER.pattern})")
 APPROVAL_PATH = re.compile(rf"/api/tools/approvals/{IDENTIFIER.pattern}/decision")
 DOCUMENT_PATH = re.compile(rf"{CONVERSATIONS_PATH}/({IDENTIFIER.pattern})/documents/({IDENTIFIER.pattern})")
@@ -80,6 +84,8 @@ class ChatServer(ThreadingHTTPServer):
             logging.warning("请求追踪数据库暂不可用。", exc_info=True)
         self.model_report = directory / "model-lab-report.json"
         self.generation = Lock()
+        self.streams = {}
+        self.streams_lock = Lock()
         self.rag = None
         self.personal = None
         self.tools = None
@@ -241,11 +247,13 @@ class ChatHandler(BaseHTTPRequestHandler):
             default = requested if requested in installed else next(iter(installed), requested)
             self.send_json(200, {
                 "model": default,
-                "models": [model.describe() for model in installed.values()],
+                "models": [{**model.describe(), "streaming": model.name != ADAPTER_MODEL} for model in installed.values()],
                 "status": "ready" if installed else "missing",
                 "history": True,
                 "routing": True,
                 "workflows": self.server.workflow is not None,
+                "skills": self.server.skills is not None,
+                "stream_control": True,
                 **engine,
             })
         elif self.path == CONVERSATIONS_PATH or self.path.startswith(f"{CONVERSATIONS_PATH}/"):
@@ -338,6 +346,9 @@ class ChatHandler(BaseHTTPRequestHandler):
             self.post_local()
 
     def post_local(self) -> None:
+        if self.path == STREAM_CANCEL_PATH:
+            self.cancel_stream()
+            return
         if (serve_workflow(self, "POST") or serve_automation(self, "POST") or serve_tools(self, "POST")
                 or serve_personal(self, "POST") or serve_rag(self, "POST")):
             return
@@ -383,9 +394,10 @@ class ChatHandler(BaseHTTPRequestHandler):
                 fallback = model_tag(fallback)
                 if fallback == name or fallback.casefold().endswith((":cloud", "-cloud")):
                     raise RagError("fallback_model", "请选择不同的本机备用模型。")
-            if self.path == STREAM_PATH and (not has_profile or requested_route != "chat" or fallback or
+            if self.path == STREAM_PATH and (not has_profile or requested_route != "chat" or
                                              "image" in body or name == ADAPTER_MODEL):
                 raise RagError("stream_scope", "流式接口目前只支持本机 Ollama 的纯文本普通聊天。")
+            stream_id = identifier(body["stream_id"]) if self.path == STREAM_PATH and "stream_id" in body else None
         except RagError as error:
             self.send_json(error.status, {"code": error.code, "error": str(error)})
             return
@@ -406,22 +418,52 @@ class ChatHandler(BaseHTTPRequestHandler):
         if not self.server.generation.acquire(blocking=False):
             self.send_json(429, {"error": "本地模型正在回答另一条消息，请稍后重试。"})
             return
+        stream = StreamTurn() if self.path == STREAM_PATH else None
+        if stream_id is not None:
+            with self.server.streams_lock:
+                self.server.streams[profile, stream_id] = stream
         try:
-            delta = (lambda value: self.send_event("delta", {"text": value})) if self.path == STREAM_PATH else None
-            with use_local_adapter(self.server.adapter), stream_chat_to(delta):
+            def delta(value):
+                stream.check()
+                self.send_event("delta", {"text": value})
+
+            with use_local_adapter(self.server.adapter), stream_chat_to(delta if stream else None):
                 status, reply = self.answer(profile, session, question, revision, think, name, rag_scope=rag_scope,
                                             has_profile=has_profile, image=image, requested_route=requested_route,
-                                            fallback=fallback)
-                if fallback and reply.get("code") in {"model_unavailable", "model_backend"}:
+                                            fallback=fallback, stream=stream)
+                if fallback and not getattr(self, "stream_started", False) and reply.get("code") in {
+                        "model_unavailable", "model_backend"}:
+                    if stream:
+                        stream.check()
                     with trace_step("fallback", requested_model=name, model=fallback, reason=reply["code"]):
                         status, reply = self.answer(profile, session, question, revision, think, fallback,
                                                     requested_route=requested_route, image=image, has_profile=has_profile,
-                                                    fallback=fallback, requested_model=name, fallback_reason=reply["code"])
+                                                    fallback=fallback, requested_model=name, fallback_reason=reply["code"],
+                                                    stream=stream)
+        except StreamCancelled:
+            status, reply = 409, {"code": "stream_cancelled", "error": "已停止生成，本轮未保存。"}
         except sqlite3.Error:
             status, reply = 503, STORAGE_ERROR
         finally:
+            if stream_id is not None:
+                with self.server.streams_lock:
+                    self.server.streams.pop((profile, stream_id), None)
             self.server.generation.release()
         self.send_json(status, reply)
+
+    def cancel_stream(self):
+        try:
+            profile = identifier(self.headers.get("X-Local-Profile"))
+            ident = identifier(read_json(self, {"stream_id"}, {"stream_id"})["stream_id"])
+        except RagError as error:
+            self.send_json(error.status, {"code": error.code, "error": str(error)})
+            return
+        with self.server.streams_lock:
+            stream = self.server.streams.get((profile, ident))
+        if stream is None or not stream.cancel():
+            self.send_json(409, {"code": "stream_inactive", "error": "这轮回复已结束或尚未开始。"})
+            return
+        self.send_json(200, {"cancelled": True})
 
     def log_tool_run(self, profile, run, usage, *, approval_id=None, failed=False):
         if not self.server.automation or run is None or not run.audit:
@@ -437,6 +479,7 @@ class ChatHandler(BaseHTTPRequestHandler):
     def answer(
         self, profile: str, session: str, question: str, revision: int, think: bool, name: str, *, rag_scope=None,
         has_profile=False, image=None, requested_route=None, fallback=None, requested_model=None, fallback_reason=None,
+        stream=None,
     ) -> tuple[int, dict]:
         store = self.server.store
         conversation = store.load(profile, session) or Conversation()
@@ -610,6 +653,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             {"role": "user", "content": question, **({"image_name": image.name} if image else {})},
             {"role": "assistant", "content": answer, "tools": list(tools), "model": name, **extra},
         ))
+        if stream is not None:
+            stream.seal()
         if not store.save(profile, session, revision, conversation, documents=documents):
             return 409, CONFLICT
         if tool_run is not None:

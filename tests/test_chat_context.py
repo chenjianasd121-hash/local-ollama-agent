@@ -4,9 +4,21 @@ from unittest.mock import patch
 
 from chat_context import prepare_context
 from chat_ollama import streamed_ollama_chat
+from chat_stream import StreamCancelled, StreamTurn
 
 
 class ContextTests(unittest.TestCase):
+    def test_cancellation_and_commit_point_are_mutually_exclusive(self):
+        cancelled = StreamTurn()
+        self.assertTrue(cancelled.cancel())
+        with self.assertRaises(StreamCancelled):
+            cancelled.seal()
+
+        saved = StreamTurn()
+        saved.seal()
+        self.assertFalse(saved.cancel())
+        saved.check()
+
     def test_recap_uses_relevant_old_user_content_and_skips_secrets(self):
         history = [
             {"role": "user", "content": "岚桥网关使用本地网络。"},

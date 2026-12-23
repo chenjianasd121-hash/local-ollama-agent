@@ -8,6 +8,8 @@
 
 普通文本聊天支持经请求授权的本机备用模型，以及独立的 Ollama SSE 入口。流中只发正式回复增量，完整生成后按原会话修订号保存。历史上下文按完整轮次裁剪，从已通过记忆校验的旧文本提取相关摘要，原始会话副本继续留存。活动模型和索引共用原生成锁。
 
+模型管理页按当前浏览器工作区保存首选、备用及流式设置。对话的停止按钮使用同一 Profile 与 Stream ID 发送停止请求，服务端以同一把锁协调停止和会话提交。工作流与 Skills 复用现有执行日志和工具中心入口。
+
 本机 MCP 示例通过 UTF-8 stdio 完成初始化、工具发现与调用，只提供字符统计。它在现有工具注册表中默认停用。Skills 目录只包含随仓库分发的手册，工作区可单独启停。当前报告 Skill 读取手册中的清单，使用已有固定权限和活动来源校验。[MCP stdio 规范](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports) · [MCP 工具规范](https://modelcontextprotocol.io/specification/2025-06-18/server/tools)
 
 ## 第二轮升级 · P0/P1

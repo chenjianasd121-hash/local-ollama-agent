@@ -103,6 +103,8 @@
   }
 
   function switchPage(next) {
+    window.workflowUI?.close();
+    window.skillsUI?.close();
     page = next;
     search = '';
     indexState = '';
@@ -595,16 +597,22 @@
 
   async function showTrace(ident, route) {
     const seq = ++sourceRequest;
-    const title = element('h2', '', '执行详情');
-    title.tabIndex = -1;
-    const head = element('div', 'rag-toolbar');
-    head.append(title, button('关闭', closeSources, 'rag-link'));
+    const contents = element('div', 'trace-content');
     const state = box('正在读取执行记录…');
     state.setAttribute('role', 'status');
-    sources.replaceChildren(head, state);
-    sources.hidden = false;
-    title.focus();
-    if (compactLayout.matches) sources.scrollIntoView({ block: 'start' });
+    contents.append(state);
+    if (chat.hidden) {
+      openModal('执行详情', '本机记录', [contents]);
+    } else {
+      const title = element('h2', '', '执行详情');
+      title.tabIndex = -1;
+      const head = element('div', 'rag-toolbar');
+      head.append(title, button('关闭', closeSources, 'rag-link'));
+      sources.replaceChildren(head, contents);
+      sources.hidden = false;
+      title.focus();
+      if (compactLayout.matches) sources.scrollIntoView({ block: 'start' });
+    }
     try {
       const response = await fetch(`/api/traces/${encodeURIComponent(ident)}`, { headers: { 'X-Local-Profile': profile.id } });
       const result = await response.json();
@@ -612,13 +620,14 @@
       if (!response.ok) throw new Error(result.error || '执行记录目前不可用。');
       const trace = result.trace;
       state.textContent = `${trace.http_status < 400 ? '已完成' : '请求未完成'} · ${trace.elapsed_ms} ms`;
-      sources.append(box(trace.id, 'rag-muted trace-id'));
-      if (route && reasons[route.reason]) sources.append(box(reasons[route.reason]));
-      if (!trace.events.length) sources.append(box(trace.replay ? '本轮复用了此前的执行结果。' : '此请求没有记录到执行步骤。', 'rag-empty'));
+      contents.append(box(trace.id, 'rag-muted trace-id'));
+      if (route && reasons[route.reason]) contents.append(box(reasons[route.reason]));
+      if (!trace.events.length) contents.append(box(trace.replay ? '本轮复用了此前的执行结果。' : '此请求没有记录到执行步骤。', 'rag-empty'));
       const list = element('ol', 'trace-events');
       for (const event of trace.events) {
         const title = { routing: '选择处理路径', rewrite: '改写追问', retrieval: modeLabels[event.mode] ?? '检索',
           model: event.operation === 'embed' ? '嵌入模型' : '生成模型', context: '整理上下文', fallback: '切换备用模型',
+          workflow_step: '工作流步骤', skill: '加载 Skill', mcp: '本机 MCP',
           tool: '调用工具', approval: '权限审批' }[event.kind] ?? '执行步骤';
         const item = element('li', 'rag-evidence');
         item.append(element('strong', '', `${title} · ${statuses[event.status] ?? event.status} · ${event.elapsed_ms} ms`));
@@ -632,7 +641,7 @@
         }
         list.append(item);
       }
-      sources.append(list);
+      contents.append(list);
     } catch (failure) {
       if (seq === sourceRequest) state.textContent = failure instanceof TypeError ? '无法连接本地服务。' : failure.message;
     }

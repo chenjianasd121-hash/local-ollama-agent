@@ -4,7 +4,9 @@
 
 以下接口使用本机回环服务和 `X-Local-Profile`。普通聊天可在 `POST /api/chat` 中指定 `route: "chat"` 和本机 `fallback_model`。首选模型不可用时回退一次，成功回复记录实际模型及降级原因。附件仍受所选模型的视觉能力限制。
 
-`POST /api/chat/stream` 使用原聊天 JSON，当前只接受 Ollama 本机纯文本 `route: "chat"`。SSE 包含 `delta` 和最终 `result`，流启动后的失败通过 `error` 返回。客户端可中止连接，正常完成的整轮回复按原会话修订号提交。
+`POST /api/chat/stream` 使用原聊天 JSON，当前只接受 Ollama 本机纯文本 `route: "chat"`。SSE 包含 `delta` 和最终 `result`，流启动后的失败通过 `error` 返回。发出第一段正文之前可以按请求切换一次本机备用模型。
+
+若需停止，开始时传入 UUID 格式的 `stream_id`，随后由相同工作区向 `POST /api/chat/stream/cancel` 发送 `{"stream_id":"<UUID>"}`。成功响应为 `{"cancelled":true}`，主流以 `stream_cancelled` 结束。停止与会话保存互斥。已保存或不存在的流返回 409。
 
 | 工作流接口 | 行为 |
 | --- | --- |
@@ -25,7 +27,7 @@
 }
 ```
 
-`$value` 必须恰好出现一次，引用需提供一个明确数值。格式支持 `pdf`、`docx` 与 `both`。默认运行方式为 `fixed`，`adaptive` 增加模型复核与一次受限复查机会。可选 `skill: "report-review"` 需先在本工作区启用。
+`$value` 必须恰好出现一次，引用需提供一个明确数值。格式支持 `pdf`、`docx` 与 `both`。默认运行方式为 `fixed`，`adaptive` 增加模型复核与一次受限复查机会。可选 `skill: "report-review"` 需先在本工作区启用。传入 `start_paused: true` 时任务从暂停状态开始，由用户恢复后执行。
 
 | 扩展接口 | 行为 |
 | --- | --- |

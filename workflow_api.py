@@ -10,7 +10,7 @@ from rag_store import RagError, missing
 
 
 PATH = "/api/workflows"
-FIELDS = {"request_id", "title", "question", "scope", "expression", "format", "model", "skill", "mode"}
+FIELDS = {"request_id", "title", "question", "scope", "expression", "format", "model", "skill", "mode", "start_paused"}
 EXPRESSION = re.compile(r"[0-9.eE+\-*/÷×−^()%\s]+")
 
 
@@ -40,7 +40,7 @@ def dispatch(handler, service, profile, parts, method):
     if not parts and method == "GET":
         return 200, {"workflows": service.store.list(profile)}
     if not parts and method == "POST":
-        body = read_json(handler, FIELDS, FIELDS - {"model", "skill", "mode"})
+        body = read_json(handler, FIELDS, FIELDS - {"model", "skill", "mode", "start_paused"})
         scope = scope_from(body["scope"])
         if service.rag is None:
             raise RagError("rag_unavailable", "知识库暂不可用。", 503)
@@ -58,6 +58,11 @@ def dispatch(handler, service, profile, parts, method):
             raise RagError("workflow_format", "报告格式应为 PDF、Word 或两种格式。")
         spec = {"title": text(body["title"], 80, required=True), "question": text(body["question"], 1000, required=True),
                 "scope": scope, "expression": expression, "format": output_format}
+        start_paused = body.get("start_paused", False)
+        if type(start_paused) is not bool:
+            raise RagError("workflow_start", "初始暂停设置必须为布尔值。")
+        if start_paused:
+            spec["start_paused"] = True
         if "mode" in body:
             mode = text(body["mode"], 8, required=True)
             if mode not in {"fixed", "adaptive"}:

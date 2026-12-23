@@ -69,6 +69,7 @@
       '</h2><p class="rag-muted">' + (data.ollama ? 'Ollama ' + esc(data.ollama) : 'Ollama 未连接') +
       '</p></div><div><strong>' + (gpu ? memory(gpu.free_mib) + ' / ' + memory(gpu.total_mib) : '—') +
       '</strong><p class="rag-muted">当前可用显存 / 专用显存</p></div>' + status(report) + '</section>' +
+      chatModelControls() +
       '<div class="lab-split ' + (selected ? 'lab-two' : '') + '"><section class="rag-panel" aria-label="本机模型">' +
       '<div class="rag-toolbar"><h2>本机模型</h2><input id="lab-search" class="rag-input rag-search" type="search" aria-label="搜索模型" placeholder="搜索模型" value="' +
       esc(state.query) + '"></div><div class="personal-tabs lab-tabs">' + tabs + '</div>' +
@@ -78,6 +79,28 @@
       '<section class="rag-panel lab-summary lab-adapter" aria-label="微调适配器"><div><h2>微调适配器</h2><p class="rag-muted">' +
       (report.status === 'verified' ? '已完成本地训练和同条件评测。' : '候选训练与评测状态由本机记录提供。') +
       '</p></div>' + button('查看实测记录','evaluation','','rag-primary') + '</section>';
+  }
+
+  function chatModelControls() {
+    if (!window.chatModelSettings?.features().controls) return '';
+    const current = window.chatModelSettings.read();
+    const options = (items, value) => items.map(item => '<option value="' + esc(item.name) + '"' +
+      (item.name === value ? ' selected' : '') + '>' + esc(item.label ?? item.name) + '</option>').join('');
+    const installed = current.installed;
+    const alternate = installed.filter(item => item.name !== current.primary);
+    return '<div class="lab-split lab-two lab-chat-settings">' +
+      '<section class="rag-panel rag-detail lab-card" aria-label="普通聊天模型"><h2>普通聊天的备用模型</h2>' +
+      '<p class="rag-muted">首选模型失败时尝试一次备用模型。每轮回复会标明实际使用的模型。</p>' +
+      (installed.length ? '<label class="rag-field">首选模型<select class="rag-input" id="lab-primary-model"' +
+        (current.busy ? ' disabled' : '') + '>' + options(installed, current.primary) + '</select></label>' +
+        '<label class="rag-field">备用模型<select class="rag-input" id="lab-fallback-model"><option value="">不使用备用模型</option>' +
+        options(alternate, current.fallback) + '</select></label>'
+        : '<p class="rag-empty">暂时没有可选择的本机聊天模型。</p>') +
+      '</section><section class="rag-panel rag-detail lab-card" aria-label="生成状态"><h2>生成状态</h2>' +
+      '<label class="rag-controls"><input type="checkbox" id="lab-stream-output"' + (current.stream ? ' checked' : '') +
+      '>普通聊天流式输出</label>' +
+      '<p class="rag-muted">本机 Ollama 的纯文本回复会逐段显示。生成时可停止，原提问会留在输入框。' +
+      '图片、知识问答和优化版沿用整段返回。</p></section></div>';
   }
 
   function modelDetail(model,defaultModel) {
@@ -143,6 +166,12 @@
   });
   root.addEventListener('change', event => {
     if (event.target.id === 'lab-case') { state.test = event.target.value; render(); root.querySelector('#lab-case').focus(); }
+    const key = { 'lab-primary-model': 'primary', 'lab-fallback-model': 'fallback', 'lab-stream-output': 'stream' }[event.target.id];
+    if (key && window.chatModelSettings) {
+      window.chatModelSettings.change(key, key === 'stream' ? event.target.checked : event.target.value);
+      render();
+      root.querySelector('#' + event.target.id)?.focus();
+    }
   });
   root.addEventListener('click', event => {
     const control = event.target.closest('[data-lab-action]');

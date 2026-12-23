@@ -244,7 +244,9 @@
     const hasWeatherConfiguration = state.records.some(item => item.name === 'weather' && !item.configured);
     root.innerHTML = `<header class="rag-heading"><div><h1>${isTools() ? '工具中心' : '权限审批'}</h1><p class="rag-muted">
       ${isTools() ? '配置 Agent 可用的工具，查看调用范围和权限。' : '查看请求的操作与参数，再决定是否授权。'}</p></div>
-      <div class="rag-controls">${action('刷新', 'refresh')}${isTools() ? '' : action('审批规则', 'rules')}</div></header>
+      <div class="rag-controls">${action('刷新', 'refresh')}${isTools() ?
+        (window.chatModelSettings?.features().controls && window.chatModelSettings.features().skills ? action('Skills 管理', 'skills', 'rag-primary') : '')
+        : action('审批规则', 'rules')}</div></header>
       ${state.problem ? `<div class="rag-alert" role="alert">${esc(state.problem)} ${action('刷新', 'refresh', 'rag-link')}</div>` : ''}
       ${state.notice ? `<p class="rag-notice" role="status">${esc(state.notice)}</p>` : ''}
       ${isTools() && !state.busy ? `<div class="rag-panel tools-summary"><p class="rag-muted"><strong>${enabled} 个工具已启用</strong>
@@ -375,6 +377,8 @@
       load();
     } else if (key === 'rules') {
       rules();
+    } else if (key === 'skills') {
+      window.skillsUI?.open();
     } else if (key === 'configure') {
       configure(current());
     } else if (key === 'open-task') {

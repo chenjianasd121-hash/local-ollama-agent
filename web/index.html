@@ -17,6 +17,8 @@
   <script src="/tools.js" defer></script>
   <script src="/automation.js" defer></script>
   <script src="/model-lab.js" defer></script>
+  <script src="/workflow.js" defer></script>
+  <script src="/skills.js" defer></script>
 </head>
 <body>
   <div class="shell" id="shell">
@@ -109,6 +111,7 @@
                 <button type="button" class="rag-button scope-button" id="rag-scope">知识问答</button>
               </div>
               <button type="submit" id="send" class="send-button" aria-label="发送消息" title="发送消息" disabled><span class="icon icon-up" aria-hidden="true"></span></button>
+              <button type="button" id="stop-stream" class="rag-button stop-stream" hidden>停止生成</button>
             </div>
           </form>
           <div class="suggestions" id="suggestions" aria-label="提问示例">
@@ -126,6 +129,8 @@
       <section class="rag-workspace personal-workspace" id="personal-workspace" aria-label="个人工作区" hidden></section>
       <section class="rag-workspace tools-workspace" id="tools-workspace" aria-label="工具与权限工作区" hidden></section>
       <section class="rag-workspace automation-workspace" id="automation-workspace" aria-label="自动化与执行日志" hidden></section>
+      <section class="rag-workspace automation-workspace" id="workflow-workspace" aria-label="知识工作流" hidden></section>
+      <section class="rag-workspace tools-workspace" id="skills-workspace" aria-label="Skills 管理" hidden></section>
       <section class="rag-workspace model-lab" id="model-lab" aria-label="模型与评测工作区" hidden></section>
     </main>
   </div>
@@ -133,5 +138,6 @@
   <dialog class="rag-modal" id="personal-modal" aria-labelledby="personal-modal-title"></dialog>
   <dialog class="rag-modal" id="tools-modal" aria-labelledby="tools-modal-title"></dialog>
   <dialog class="rag-modal automation-modal" id="automation-modal" aria-labelledby="automation-modal-title"></dialog>
+  <dialog class="rag-modal automation-modal" id="workflow-modal" aria-labelledby="workflow-modal-title"></dialog>
 </body>
 </html>

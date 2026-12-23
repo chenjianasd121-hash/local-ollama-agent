@@ -14,6 +14,7 @@ const scrollArea = document.querySelector('#scroll-area');
 const form = document.querySelector('#chat-form');
 const prompt = document.querySelector('#prompt');
 const sendButton = document.querySelector('#send');
+const stopStreamButton = document.querySelector('#stop-stream');
 const think = document.querySelector('#think');
 const modelSelect = document.querySelector('#model-select');
 const routeSelect = document.querySelector('#chat-route');
@@ -30,6 +31,7 @@ const deleteButton = document.querySelector('#delete-chat');
 const profileKey = 'local-ollama-assistant-profile';
 const profile = getProfile();
 const themeKey = 'local-ollama-assistant-theme';
+const chatSettingsKey = `local-ollama-chat-settings-${profile.id}`;
 const compactLayout = window.matchMedia('(max-width: 760px)');
 
 const conversations = [];
@@ -41,6 +43,42 @@ let thinkingPreference = false;
 let persistentHistory = false;
 let historyRequested = false;
 let routingAvailable = false;
+let capabilities = {};
+const chatSettings = loadChatSettings();
+preferredModel = chatSettings.primary;
+
+function loadChatSettings() {
+  try {
+    const value = JSON.parse(localStorage.getItem(chatSettingsKey) || '{}');
+    return { primary: typeof value.primary === 'string' ? value.primary : '',
+      fallback: typeof value.fallback === 'string' ? value.fallback : '', stream: value.stream !== false };
+  } catch {
+    return { primary: '', fallback: '', stream: true };
+  }
+}
+
+function saveChatSettings() {
+  try { localStorage.setItem(chatSettingsKey, JSON.stringify(chatSettings)); } catch { /* This page keeps the setting. */ }
+}
+
+window.chatModelSettings = {
+  features: () => capabilities,
+  read: () => ({ ...chatSettings, primary: modelSelect.value, installed: [...models.values()], busy: generating }),
+  change(key, value) {
+    if (key === 'primary' && !generating && models.has(value)) {
+      modelSelect.value = value;
+      preferredModel = value;
+      chatSettings.primary = value;
+      if (chatSettings.fallback === value) chatSettings.fallback = '';
+    } else if (key === 'fallback' && (!value || (models.has(value) && value !== modelSelect.value))) {
+      chatSettings.fallback = value;
+    } else if (key === 'stream' && typeof value === 'boolean') {
+      chatSettings.stream = value;
+    }
+    saveChatSettings();
+    updateModelControls();
+  },
+};
 
 function getProfile() {
   const fresh = crypto.randomUUID();
@@ -233,22 +271,7 @@ function messageMeta(user, model) {
 async function saveGeneratedDocument(session, item, button) {
   button.disabled = true;
   try {
-    const response = await fetch(`/api/conversations/${session}/documents/${item.id}`, {
-      headers: { 'X-Local-Profile': profile.id },
-    });
-    if (!response.ok) {
-      const failure = await response.json();
-      throw new Error(failure.error || '无法下载文件。');
-    }
-    const href = URL.createObjectURL(await response.blob());
-    const anchor = document.createElement('a');
-    anchor.href = href;
-    anchor.download = item.filename;
-    document.body.append(anchor);
-    anchor.click();
-    anchor.remove();
-    setTimeout(() => URL.revokeObjectURL(href), 1000);
-    announcement.textContent = `正在下载 ${item.filename}`;
+    await downloadLocalArtifact(`/api/conversations/${session}/documents/${item.id}`, item.filename);
   } catch (failure) {
     if (active.id === session) {
       active.error = failure.message || '无法下载文件，请稍后重试。';
@@ -257,6 +280,23 @@ async function saveGeneratedDocument(session, item, button) {
   } finally {
     button.disabled = false;
   }
+}
+
+async function downloadLocalArtifact(path, filename) {
+  const response = await fetch(path, { headers: { 'X-Local-Profile': profile.id } });
+  if (!response.ok) {
+    const failure = await response.json();
+    throw new Error(failure.error || '无法下载文件。');
+  }
+  const href = URL.createObjectURL(await response.blob());
+  const anchor = document.createElement('a');
+  anchor.href = href;
+  anchor.download = filename;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(href), 1000);
+  announcement.textContent = `正在下载 ${filename}`;
 }
 
 function messageNode(entry, index) {
@@ -313,6 +353,13 @@ function messageNode(entry, index) {
     }
     const actions = element('div', 'message-actions');
     if (entry.route && window.knowledgeUI) actions.append(window.knowledgeUI.routeLabel(entry.route));
+    if (entry.model_fallback) {
+      const fallback = entry.model_fallback;
+      const reason = {model_unavailable: '首选模型不可用', model_backend: '首选模型调用失败'}[fallback.reason] ?? '首选模型异常';
+      const label = element('span', 'tool-chip', `已切换至 ${modelLabel(fallback.used)}`);
+      label.title = reason;
+      actions.append(label, element('span', 'rag-muted', reason));
+    }
     if (entry.trace_id && window.knowledgeUI) {
       const details = element('button', 'copy-button', '查看执行详情');
       details.type = 'button';
@@ -389,7 +436,9 @@ function renderMessages() {
       image_name: image?.name, image_preview: image?.preview }));
     const pending = element('article', 'message message-pending');
     const body = element('div', 'message-body');
-    body.append(element('span', 'pulse'), active.pending.rag ? '正在检索知识库并核对证据…'
+    body.classList.toggle('stream-draft', Boolean(active.pending.streamId));
+    if (active.pending.delta) body.textContent = active.pending.delta;
+    else body.append(element('span', 'pulse'), active.pending.rag ? '正在检索知识库并核对证据…'
       : active.pending.thinking ? '正在思考…' : '正在生成回复…');
     pending.append(messageMeta(false, active.pending.model), body);
     messages.append(pending);
@@ -401,6 +450,11 @@ function updateComposer() {
   const model = models.get(modelSelect.value);
   const unavailable = generating || !active.loaded || active.loading || active.deleting || active.readingImage || !model;
   sendButton.disabled = unavailable || (!prompt.value.trim() && !active.image);
+  const stoppable = Boolean(active.pending?.streamId);
+  sendButton.hidden = stoppable;
+  stopStreamButton.hidden = !stoppable;
+  stopStreamButton.disabled = Boolean(active.pending?.stopping);
+  stopStreamButton.textContent = active.pending?.stopping ? '正在停止…' : '停止生成';
   imageButton.disabled = unavailable;
   imageButton.title = model?.vision ? '添加图片' : '请选择支持图片的模型';
   modelSelect.disabled = generating || models.size === 0;
@@ -503,6 +557,7 @@ async function refreshStatus() {
     if (!response.ok) throw new Error();
     const info = await response.json();
     routingAvailable = info.routing === true;
+    capabilities = { controls: info.stream_control === true, workflows: info.workflows === true, skills: info.skills === true };
     routeSelect.hidden = !routingAvailable;
     prompt.maxLength = routingAvailable && ['auto', 'rag'].includes(routeSelect.value) ? 2500 : 12000;
     persistentHistory = info.history === true;
@@ -547,29 +602,39 @@ async function sendMessage(event) {
 
   const conversation = active;
   const thinking = model.thinking && think.checked;
+  const useStream = capabilities.controls && route === 'chat' && !image && model.streaming && chatSettings.stream;
+  const fallback = capabilities.controls && route === 'chat' && chatSettings.fallback !== model.name &&
+    models.has(chatSettings.fallback) && (!image || models.get(chatSettings.fallback).vision) ? chatSettings.fallback : '';
   generating = true;
-  conversation.pending = { question, thinking, model: model.name, rag, image };
+  const pending = { question, thinking, model: model.name, rag, image, streamId: useStream ? crypto.randomUUID() : '',
+    delta: '', stopping: false, cancelConfirmed: false };
+  conversation.pending = pending;
   conversation.draft = '';
   conversation.error = '';
   render();
   announcement.textContent = '本地助手正在生成回复。';
 
   try {
-    const response = await fetch('/api/chat', {
+    const response = await fetch(useStream ? '/api/chat/stream' : '/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Local-Profile': profile.id },
       body: JSON.stringify({
         session: conversation.id, message: question, revision: conversation.revision, think: thinking, model: model.name,
         ...(routingAvailable ? { route } : {}),
+        ...(fallback ? { fallback_model: fallback } : {}),
+        ...(useStream ? { stream_id: pending.streamId } : {}),
         ...(rag ? { rag } : {}),
         ...(image ? { image: { name: image.name, data: image.data } } : {}),
       }),
     });
-    const result = await response.json();
-    if (response.status === 409 && !result.code && persistentHistory && await loadConversation(conversation)) {
+    const result = response.headers.get('content-type')?.startsWith('text/event-stream')
+      ? await consumeChatStream(response, delta => appendChatDelta(conversation, pending, delta)) : await response.json();
+    const code = result.status ?? response.status;
+    if (code === 409 && !result.code && persistentHistory && await loadConversation(conversation)) {
       throw new Error('已加载最新对话。请核对后重新发送。');
     }
-    if (!response.ok) throw new Error(result.error);
+    if (result.code === 'stream_cancelled') pending.cancelConfirmed = true;
+    if (code >= 400) throw new Error(result.error);
     if (image) {
       for (const entry of conversation.entries) delete entry.image_preview;
       conversation.image = null;
@@ -578,7 +643,8 @@ async function sendMessage(event) {
       { role: 'user', content: question, ...(image ? { image_name: image.name, image_preview: image.preview } : {}) },
       { role: 'assistant', content: result.answer, tools: result.tools, model: result.model ?? model.name, rag: result.rag,
         memory_used: result.memory_used, memory_candidate: result.memory_candidate, approval_id: result.approval_id,
-        tool_trace: result.tool_trace, documents: result.documents, route: result.route, trace_id: result.trace_id },
+        tool_trace: result.tool_trace, documents: result.documents, route: result.route, trace_id: result.trace_id,
+        model_fallback: result.model_fallback },
     );
     conversation.revision = result.revision;
     if (conversation.revision === 1) conversation.title = question.replace(/\s+/g, ' ').slice(0, 36);
@@ -587,7 +653,8 @@ async function sendMessage(event) {
     if (rag && result.rag && conversation === active) window.knowledgeUI?.showSources(result.rag, null, false);
   } catch (failure) {
     if (!conversation.draft) conversation.draft = question;
-    conversation.error = failure instanceof TypeError ? '无法连接网页服务，请确认服务正在运行。' : failure.message;
+    conversation.error = pending.cancelConfirmed ? '已停止生成，提问已恢复到输入框。'
+      : failure instanceof TypeError ? '无法连接网页服务，请确认服务正在运行。' : failure.message;
     announcement.textContent = '';
   } finally {
     conversation.pending = null;
@@ -596,6 +663,76 @@ async function sendMessage(event) {
   }
 }
 
+function appendChatDelta(conversation, pending, delta) {
+  if (typeof delta !== 'string') return;
+  pending.delta += delta;
+  if (active !== conversation) return;
+  const draft = messages.querySelector('.stream-draft');
+  if (!draft) return;
+  const nearBottom = scrollArea.scrollHeight - scrollArea.scrollTop - scrollArea.clientHeight < 100;
+  draft.textContent = pending.delta;
+  if (nearBottom) scrollArea.scrollTop = scrollArea.scrollHeight;
+}
+
+async function consumeChatStream(response, onDelta) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let result;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      buffer += decoder.decode(value, { stream: !done });
+      const frames = buffer.split(/\r?\n\r?\n/);
+      buffer = frames.pop();
+      for (const frame of frames) {
+        const lines = frame.split(/\r?\n/);
+        const event = lines.find(line => line.startsWith('event: '))?.slice(7);
+        const data = lines.filter(line => line.startsWith('data: ')).map(line => line.slice(6)).join('\n');
+        if (!data) continue;
+        const payload = JSON.parse(data);
+        if (event === 'delta') onDelta(payload.text);
+        else if (event === 'result' || event === 'error') result = payload;
+      }
+      if (done) break;
+    }
+    if (!result) throw new Error('生成连接提前结束，请核对会话后重试。');
+    return result;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+async function stopActiveStream() {
+  const conversation = active;
+  const pending = conversation.pending;
+  if (!pending?.streamId || pending.stopping) return;
+  pending.stopping = true;
+  updateComposer();
+  try {
+    // A stop press can arrive before the request has acquired the server lock.
+    for (let attempt = 0; attempt < 4 && conversation.pending === pending; attempt++) {
+      const response = await fetch('/api/chat/stream/cancel', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Local-Profile': profile.id },
+        body: JSON.stringify({ stream_id: pending.streamId }),
+      });
+      if (response.ok) {
+        pending.cancelConfirmed = true;
+        announcement.textContent = '正在停止本机生成。';
+        return;
+      }
+      if (response.status !== 409) throw new Error('暂时无法停止生成，请重试。');
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  } catch (failure) {
+    if (conversation.pending === pending) conversation.error = failure.message;
+  } finally {
+    if (conversation.pending === pending && !pending.cancelConfirmed) {
+      pending.stopping = false;
+      if (active === conversation) render();
+    }
+  }
+}
 function exportConversation() {
   const { title, entries } = active;
   if (!entries.length) return;
@@ -658,9 +795,9 @@ themeButton.addEventListener('click', () => {
   try { localStorage.setItem(themeKey, theme); } catch { /* Theme lasts for this page. */ }
 });
 modelSelect.addEventListener('change', () => {
-  preferredModel = modelSelect.value;
-  updateModelControls();
+  window.chatModelSettings.change('primary', modelSelect.value);
 });
+stopStreamButton.addEventListener('click', stopActiveStream);
 routeSelect.addEventListener('change', () => {
   active.error = '';
   prompt.maxLength = ['auto', 'rag'].includes(routeSelect.value) ? 2500 : 12000;

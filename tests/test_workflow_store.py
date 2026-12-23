@@ -67,3 +67,15 @@ class WorkflowStoreTests(unittest.TestCase):
         persisted = WorkflowStore(self.root, clock=lambda: self.now).get(self.profile, ident)
         self.assertEqual((persisted["state"], persisted["cursor"]), ("queued", 0))
         self.assertEqual(persisted["output"], {"adaptation": {"decision": "recheck", "query": "授权资料 7"}})
+
+    def test_create_paused_is_idempotent_and_requires_resume(self):
+        self.store.action(self.profile, self.run, "cancel")
+        request = str(uuid4())
+        spec = {**self.spec, "start_paused": True}
+        created, new = self.store.submit(self.profile, request, spec)
+        self.assertTrue(new)
+        self.assertEqual(created["state"], "paused")
+        self.assertIsNone(self.store.claim())
+        self.assertFalse(self.store.submit(self.profile, request, spec)[1])
+        self.store.action(self.profile, created["id"], "resume")
+        self.assertEqual(self.store.claim()["id"], created["id"])
