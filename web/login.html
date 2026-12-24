@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>本地助手 · 登录</title>
+  <link rel="stylesheet" href="/login.css">
+  <script src="/login.js" defer></script>
+</head>
+<body>
+  <div class="login-shell">
+    <header class="login-header">
+      <div class="login-brand"><span class="login-symbol" aria-hidden="true"></span><span>本地助手</span></div>
+      <span class="login-location">工作台 / 登录</span>
+    </header>
+    <main class="login-main">
+      <section class="login-intro" aria-labelledby="intro-title">
+        <p class="intro-label">本地工作台</p>
+        <h1 id="intro-title">本地助手</h1>
+        <p class="intro-subtitle">对话、知识库与报告</p>
+        <p class="intro-description">从自由对话到资料检索和工具协作，再把结果整理成可下载的报告。</p>
+        <div class="intro-capabilities" aria-label="主要能力">
+          <span>知识问答</span>
+          <span>工具调用</span>
+          <span>PDF / Word</span>
+        </div>
+        <span class="intro-line" aria-hidden="true"></span>
+        <p class="intro-note">本地运行</p>
+      </section>
+      <section class="login-panel" aria-labelledby="login-title">
+        <h2 id="login-title">账号登录</h2>
+        <p id="setup-note" class="setup-note" hidden>首次使用请创建本机账号，密码至少 15 个字符。已有数据请在原浏览器和原地址完成创建。</p>
+        <form id="login-form">
+          <div class="login-field">
+            <label for="username">账号</label>
+            <input id="username" name="username" placeholder="请输入账号" autocomplete="username" minlength="2" maxlength="40" required>
+          </div>
+          <div class="login-field">
+            <label for="password">密码</label>
+            <div class="password-row">
+              <input id="password" name="password" type="password" placeholder="请输入密码" autocomplete="current-password" minlength="15" maxlength="128" required>
+              <button id="toggle-password" class="eye-button" type="button" aria-label="显示密码" aria-pressed="false"><span aria-hidden="true"></span></button>
+            </div>
+          </div>
+          <div class="login-options">
+            <label class="remember"><input id="remember" type="checkbox">记住我</label>
+            <button id="forgot-password" class="forgot-password" type="button" aria-controls="recovery" aria-expanded="false">忘记密码？</button>
+          </div>
+          <div id="recovery" class="recovery" hidden>
+            <p>在项目目录打开 PowerShell，运行以下命令重设本机密码。</p>
+            <code>.\.venv\Scripts\python.exe -X utf8 local_auth.py reset-password</code>
+            <p>使用独立数据目录时，附加 <code>--data-dir</code> 和该目录路径。</p>
+          </div>
+          <div id="slide-track" class="slide-track" data-state="idle">
+            <div class="slide-fill" aria-hidden="true"></div>
+            <span id="slide-label" class="slide-label" aria-live="polite">向右滑动完成验证</span>
+            <button id="slide-handle" class="slide-handle" type="button" role="slider" aria-label="滑动验证"
+                    aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-describedby="slide-instructions">
+              <span class="slide-icon" aria-hidden="true"></span>
+            </button>
+            <span id="slide-instructions" class="visually-hidden">用鼠标或手指拖到右端。也可以使用右方向键逐步移动。</span>
+          </div>
+          <button id="login-submit" class="login-submit" type="submit" disabled>登录</button>
+          <p id="login-feedback" class="login-feedback" role="alert" hidden></p>
+        </form>
+      </section>
+    </main>
+    <footer class="login-footer">本地助手 · 登录</footer>
+  </div>
+</body>
+</html>

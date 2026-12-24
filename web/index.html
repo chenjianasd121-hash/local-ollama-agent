@@ -19,6 +19,7 @@
   <script src="/model-lab.js" defer></script>
   <script src="/workflow.js" defer></script>
   <script src="/skills.js" defer></script>
+  <script src="/account.js" defer></script>
 </head>
 <body>
   <div class="shell" id="shell">
@@ -74,6 +75,8 @@
           <span class="icon icon-chevron" aria-hidden="true"></span>
         </label>
         <span class="workspace-label" id="workspace-label" hidden></span>
+        <span id="account-message" class="status-note" role="alert" hidden></span>
+        <button class="copy-button" id="sign-out" type="button" hidden>退出登录</button>
         <button class="icon-button theme-button" id="theme" type="button" aria-label="深色主题" aria-pressed="false" title="切换明暗主题"><span class="icon theme-icon" aria-hidden="true"></span></button>
       </header>
       <div class="chat-workflow" id="chat-workflow">

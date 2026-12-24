@@ -1,5 +1,11 @@
 # 本机知识库安全边界
 
+## 本机登录和滑动验证
+
+- 默认网页服务要求本机账号登录。SQLite 单独保存带随机盐的 PBKDF2-HMAC-SHA256 密码哈希及会话令牌摘要。Cookie 为 HttpOnly、SameSite=Strict 且按服务端口命名。退出撤销当前会话，终端重设密码撤销全部会话。[OWASP 密码存储指南](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#pbkdf2) · [MDN Cookie 属性](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie)
+- 滑动进度由本机服务校验。挑战绑定浏览器，完成后发放短时、一次性凭证。凭证到期或使用一次后，需要重新滑动。账号尝试有本机频率限制。滑块用于本机登录的交互确认。
+- 登录只绑定回环地址。服务端从会话决定工作区。首次创建使用原浏览器标识，已有数据继续使用原资料库。原始认证库位于本机数据目录。
+
 ## 本机工作流、流式与扩展权限
 
 - 对话报告仅使用本轮明确请求与当前工作区知识库范围。冲突选择校验工作区和候选标识。计算及产出前复查原文版本。报告保留原文、参照位置与版本。

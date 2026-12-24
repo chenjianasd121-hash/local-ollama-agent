@@ -154,6 +154,8 @@ button:disabled { cursor: default; }
 .model-badge:disabled { opacity: 1; }
 .model-badge option { color: var(--ink); background: var(--paper); }
 .theme-button { margin-inline-start: auto; border: 1px solid var(--line); background: var(--paper); }
+.topbar:has(#sign-out:not([hidden])) .theme-button { margin-inline-start: 0; }
+#sign-out { margin-inline-start: auto; white-space: nowrap; }
 
 .chat-layout { display: grid; grid-template-rows: minmax(0, 1fr) auto; min-width: 0; min-height: 0; }
 .show-welcome .chat-layout { grid-template-rows: minmax(0, 1fr) auto auto minmax(0, 1.45fr); overflow: auto; }

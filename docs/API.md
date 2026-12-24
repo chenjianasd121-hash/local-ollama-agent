@@ -1,5 +1,11 @@
 # 本地知识库 API
 
+## 网页登录
+
+默认网页启动先到 `/login`。首次创建账号时保留原浏览器工作区标识。登录成功后，浏览器携带服务端会话 Cookie。工作台 API 依据会话绑定的工作区执行，未登录调用数据接口返回 `401`。
+
+`GET /api/auth/status` 返回登录和初始化状态，`POST /api/auth/logout` 销毁当前会话，退出请求使用 JSON 空对象。登录页完成滑动校验后使用一次性凭证提交账号。桌面、触摸和键盘均可操作滑块。
+
 ## 对话里的知识报告与公开资料搜索
 
 在 `POST /api/chat` 中使用 `route: "auto"`，通过 `rag.library_id` 或问题里的库名指定知识库。支持「查证问题 → 乘以 4 或算出 4 小时总量 → 生成 PDF 和 Word」这一类明确的一次乘法请求。返回的 `workflow_id` 会随助理消息持久化。客户端可查询 `GET /api/workflows/{id}`，其中 `output.retrieve.quantity` 给出数值、单位、计量周期及原文，`output.calculate.display` 给出完整式子。两种成品沿用工作流下载接口。

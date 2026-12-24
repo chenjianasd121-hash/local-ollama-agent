@@ -11,6 +11,7 @@ from urllib.parse import quote
 
 from agent_tools import ToolRun, ToolStore
 from app_skills import SkillStore, serve_skills
+from auth_api import read_cookie, same_workbench, serve_auth
 from automation import AutomationService
 from automation_api import served as serve_automation
 from chat_context import prepare_context
@@ -20,6 +21,7 @@ from chat_ollama import capture_chat_usage, stream_chat_to, use_local_adapter
 from chat_stream import StreamCancelled, StreamTurn
 from conversation_store import Conversation, ConversationStore, default_data_dir
 from local_agent import execute_tool, run_agent
+from local_auth import LocalAuth
 from model_lab import served as serve_models
 from ollama_models import LocalModel, ModelCatalog, model_tag
 from personal_api import asks_to_remember, maybe_propose, served as serve_personal
@@ -41,6 +43,10 @@ from workflow_api import served as serve_workflow
 ASSETS = Path(__file__).resolve().parent / "web"
 FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
+    "/login": ("login.html", "text/html; charset=utf-8"),
+    "/login.css": ("login.css", "text/css; charset=utf-8"),
+    "/login.js": ("login.js", "text/javascript; charset=utf-8"),
+    "/account.js": ("account.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/chat.js": ("chat.js", "text/javascript; charset=utf-8"),
     "/rag.js": ("rag.js", "text/javascript; charset=utf-8"),
@@ -69,10 +75,12 @@ MAX_TEXT_REQUEST = 80_000
 
 
 class ChatServer(ThreadingHTTPServer):
-    def __init__(self, port: int, model: str, data_dir: Path | None = None, *, embedding_model=DEFAULT_EMBED_MODEL):
+    def __init__(self, port: int, model: str, data_dir: Path | None = None, *,
+                 embedding_model=DEFAULT_EMBED_MODEL, require_login=False):
         self.model = model
         self.catalog = ModelCatalog()
         directory = data_dir if data_dir is not None else default_data_dir()
+        self.auth = LocalAuth(directory) if require_login else None
         self.adapter = AdapterConfig.load(directory)
         self.adapter_model = (
             LocalModel(ADAPTER_MODEL, tools=True, think_off=False, label=ADAPTER_LABEL,
@@ -137,12 +145,14 @@ class ChatHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args) -> None:
         pass
 
-    def send_body(self, status: int, payload: bytes, content_type: str, *, filename=None) -> None:
+    def send_body(self, status: int, payload: bytes, content_type: str, *, filename=None, headers=()) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        for key, value in headers:
+            self.send_header(key, value)
         if filename:
             self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(filename, safe='')}")
         trace = ACTIVE_TRACE.get()
@@ -155,7 +165,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    def send_json(self, status: int, payload: dict) -> None:
+    def send_json(self, status: int, payload: dict, *, headers=()) -> None:
         trace = ACTIVE_TRACE.get()
         if trace is not None and trace.profile and self.server.traces is not None:
             approval_id = payload.get("approval_id") or (payload.get("approval") or {}).get("id")
@@ -169,7 +179,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):
                 pass
             return
-        self.send_body(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json")
+        self.send_body(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"), "application/json", headers=headers)
 
     def send_event(self, event, data):
         if not getattr(self, "stream_started", False):
@@ -191,6 +201,27 @@ class ChatHandler(BaseHTTPRequestHandler):
         hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
         origin = self.headers.get("Origin")
         return self.headers.get("Host") in hosts and (origin is None or origin in {f"http://{host}" for host in hosts})
+
+    def authorize_workspace(self) -> bool:
+        if self.server.auth is None:
+            return True
+        if self.command != "GET" and not same_workbench(self):
+            self.send_json(403, {"error": "请从当前工作台提交。"})
+            return False
+        try:
+            profile = self.server.auth.profile(read_cookie(self, "session"))
+        except sqlite3.Error:
+            self.send_json(503, {"error": "本机登录存储暂不可用。"})
+            return False
+        if profile is None:
+            if self.path == "/":
+                self.send_body(303, b"", "text/plain", headers=(("Location", "/login"),))
+            else:
+                self.send_json(401, {"error": "请登录本地助手。"})
+            return False
+        del self.headers["X-Local-Profile"]
+        self.headers["X-Local-Profile"] = profile
+        return True
 
     def conversation_key(self) -> tuple[str, str | None] | None:
         profile = self.headers.get("X-Local-Profile", "")
@@ -219,6 +250,16 @@ class ChatHandler(BaseHTTPRequestHandler):
         if not self.local_request():
             self.send_json(403, {"error": "请从本机浏览器打开聊天页。"})
             return
+        if serve_auth(self, "GET"):
+            return
+        if self.path in FILES:
+            if self.path == "/" and not self.authorize_workspace():
+                return
+            file, content_type = FILES[self.path]
+            self.send_body(200, (ASSETS / file).read_bytes(), content_type)
+            return
+        if not self.authorize_workspace():
+            return
         trace = TRACE_PATH.fullmatch(self.path)
         if trace:
             self.get_trace(trace[1])
@@ -231,10 +272,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         if document:
             self.download_document(*document.groups())
             return
-        if self.path in FILES:
-            file, content_type = FILES[self.path]
-            self.send_body(200, (ASSETS / file).read_bytes(), content_type)
-        elif self.path == "/api/status":
+        if self.path == "/api/status":
             requested = model_tag(self.server.model)
             engine = {}
             try:
@@ -301,6 +339,8 @@ class ChatHandler(BaseHTTPRequestHandler):
         if not self.local_request():
             self.send_json(403, {"error": "请从本机浏览器打开聊天页。"})
             return
+        if not self.authorize_workspace():
+            return
         if serve_personal(self, "DELETE") or serve_rag(self, "DELETE"):
             return
         if not self.path.startswith(f"{CONVERSATIONS_PATH}/"):
@@ -324,6 +364,8 @@ class ChatHandler(BaseHTTPRequestHandler):
     def workspace_write(self, method: str) -> None:
         if not self.local_request():
             self.send_json(403, {"error": "请从本机浏览器打开聊天页。"})
+        elif not self.authorize_workspace():
+            return
         elif not (serve_skills(self, method) or serve_automation(self, method) or serve_tools(self, method)
                   or serve_personal(self, method) or serve_rag(self, method)):
             self.send_json(404, {"error": "接口不存在。"})
@@ -337,6 +379,8 @@ class ChatHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         if not self.local_request():
             self.send_json(403, {"error": "请从本机浏览器打开聊天页。"})
+            return
+        if serve_auth(self, "POST") or not self.authorize_workspace():
             return
         endpoint = {"/api/chat": "chat", STREAM_PATH: "chat_stream", "/api/v1/search": "search",
                     "/api/tools/mcp/call": "mcp"}.get(self.path)
@@ -715,7 +759,7 @@ def main() -> None:
     parser.add_argument("--data-dir", type=Path, help="保存本机聊天记录的目录。")
     parser.add_argument("--embedding-model", default=DEFAULT_EMBED_MODEL, help="知识库使用的本机 Ollama 嵌入模型。")
     args = parser.parse_args()
-    with ChatServer(args.port, args.model, args.data_dir, embedding_model=args.embedding_model) as server:
+    with ChatServer(args.port, args.model, args.data_dir, embedding_model=args.embedding_model, require_login=True) as server:
         print(f"本地助手已启动 http://127.0.0.1:{server.server_port}/", flush=True)
         try:
             server.serve_forever()
